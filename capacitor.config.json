@@ -1,0 +1,8 @@
+{
+  "appId": "com.apextrack.app",
+  "appName": "ApexTrack",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
