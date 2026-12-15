@@ -811,7 +811,7 @@
         url: tokenUrl,
         headers: {
           'Authorization': `ApiKey ${apiKey}`,
-          'Accept': 'application/json'
+          'Accept': 'application/json, text/plain, */*'
         }
       });
 
@@ -819,10 +819,22 @@
         throw new Error(`Token exchange failed (HTTP ${res.status})`);
       }
 
-      const body = typeof res.data === 'string' ? JSON.parse(res.data) : (res.data || {});
-      const token = body.access_token || body.accessToken || body.token;
+      // Garmin's Personal API returns the JWT as plain text (or occasionally JSON)
+      let token = '';
+      if (typeof res.data === 'string') {
+        const trimmed = res.data.trim();
+        if (trimmed.startsWith('{')) {
+          const body = JSON.parse(trimmed);
+          token = body.access_token || body.accessToken || body.token || '';
+        } else {
+          token = trimmed.replace(/^"|"$/g, '');
+        }
+      } else if (res.data && typeof res.data === 'object') {
+        token = res.data.access_token || res.data.accessToken || res.data.token || '';
+      }
+
       if (!token) {
-        throw new Error('Garmin token response missing access_token');
+        throw new Error('Garmin token response was empty');
       }
 
       state.garminAuth = {
@@ -850,7 +862,7 @@
           url: actUrl,
           headers: {
             'Authorization': `Bearer ${token}`,
-            'Accept': 'application/json'
+            'Accept': 'application/json, text/plain, */*'
           }
         });
 
@@ -861,7 +873,7 @@
             url: actUrl,
             headers: {
               'Authorization': `Bearer ${token}`,
-              'Accept': 'application/json'
+              'Accept': 'application/json, text/plain, */*'
             }
           });
         }
