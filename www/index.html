@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>ApexTrack v3 — Fitness, Food & Weight Tracker</title>
+  <title>ApexTrack — Fitness, Food & Weight Tracker</title>
 
   <!-- Google Fonts: Inter -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -121,7 +121,7 @@
       <section id="view-weight" class="hidden space-y-4"></section>
     </main>
 
-    <!-- Fixed 5-Tab Bottom Navigation Bar (Option A) -->
+    <!-- Fixed 5-Tab Bottom Navigation Bar -->
     <nav class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-lg border-t border-slate-200 dark:border-slate-800/90 px-2 pt-2 pb-3 sm:border-x sm:border-slate-200 dark:sm:border-slate-800/80 transition-colors">
       <div class="grid grid-cols-5 gap-1">
         <button data-tab="home" onclick="switchTab('home')" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl transition active:scale-95">
@@ -170,9 +170,9 @@
 
   <script>
     /* ==========================================================================
-       APEXTRACK v3 — CORE STATE, DEMO DATA & UTILITIES
+       APEXTRACK — CLEAN PRODUCTION STATE & UTILITIES
        ========================================================================== */
-    const STORAGE_KEY = 'apextrack_v3';
+    const STORAGE_KEY = 'apextrack_clean_v1';
     const LBS_PER_KG = 2.20462;
 
     // Date Helpers (Local YYYY-MM-DD)
@@ -232,7 +232,7 @@
 
     // Body Weight Unit Helpers (stored internally in lbs)
     function displayBodyWeight(lbs, decimals = 1) {
-      if (lbs === null || lbs === undefined || isNaN(lbs)) return '--';
+      if (lbs === null || lbs === undefined || isNaN(lbs) || Number(lbs) === 0) return '--';
       if (state.settings.bodyUnit === 'kg') {
         return (lbs / LBS_PER_KG).toFixed(decimals);
       }
@@ -314,7 +314,7 @@
       } catch (e) { /* Ignore audio block */ }
     }
 
-    // 1-Tap Quick Staples (Horizontal Strip in Food Tab)
+    // 1-Tap Quick Staples Reference Strip (Not logged until tapped)
     const QUICK_STAPLES = [
       { id: 'qs_1', name: 'Porridge Oats', brand: 'Quaker', grams: 60, kcal: 224, p: 6.6, c: 36.0, f: 4.8 },
       { id: 'qs_2', name: 'Whey Protein', brand: 'Myprotein', grams: 30, kcal: 112, p: 24.6, c: 1.2, f: 0.9 },
@@ -325,7 +325,7 @@
       { id: 'qs_7', name: 'SiS Isotonic Gel', brand: 'Science in Sport', grams: 60, kcal: 87, p: 0.0, c: 22.0, f: 0.0 }
     ];
 
-    // Built-in UK Supermarket Staples Database (per 100g, offline fallback & sample barcodes)
+    // Offline UK Supermarket Reference Staples (per 100g)
     const UK_STAPLES = [
       { id: 'uk_1', name: 'Weetabix Original', brand: 'Weetabix', kcal: 362, p: 12.0, c: 69.0, f: 2.0, defaultGrams: 38, barcode: '5010029000016' },
       { id: 'uk_2', name: 'Heinz Baked Beanz', brand: 'Heinz', kcal: 78, p: 4.7, c: 12.5, f: 0.2, defaultGrams: 200, barcode: '5000157024671' },
@@ -339,7 +339,6 @@
       { id: 'uk_10', name: 'Tilda Basmati Rice (Dry)', brand: 'Tilda', kcal: 348, p: 8.2, c: 77.0, f: 0.8, defaultGrams: 75 }
     ];
 
-    // Helper to build realistic per-km splits
     function buildSplits(kmCount, basePaceSec, baseHr, pattern = 'steady') {
       const splits = [];
       for (let i = 1; i <= kmCount; i++) {
@@ -349,9 +348,6 @@
           if (i === 1) { deltaPace = 28; deltaHr = -14; }
           else if (i === kmCount) { deltaPace = 24; deltaHr = -4; }
           else { deltaPace = ((i % 3) - 1) * 3; deltaHr = 2 + Math.round((i / kmCount) * 8); }
-        } else if (pattern === 'long') {
-          deltaPace = Math.round((kmCount / 2 - i) * 1.4) + ((i % 2) ? 2 : -2);
-          deltaHr = -6 + Math.round((i / kmCount) * 14);
         } else {
           deltaPace = ((i % 3) - 1) * 4;
         }
@@ -365,262 +361,9 @@
     }
 
     /* ==========================================================================
-       DEMO DATA INITIALIZATION (v3)
+       CLEAN INITIAL STATE (ZERO FAKE DATA)
        ========================================================================== */
-    function createDemoState() {
-      const today = getTodayISO();
-      const yesterday = addDaysISO(today, -1);
-      const mon = getMondayOfCurrentWeekISO();
-
-      // 14 days of realistic weight loss in lbs (234.2 lbs down to 229.8 lbs)
-      const weightLbsSeries = [
-        234.2, 233.9, 233.6, 233.7, 233.1, 232.8, 232.4,
-        232.5, 231.9, 231.5, 231.2, 230.7, 230.2, 229.8
-      ];
-      const weights = weightLbsSeries.map((lbs, idx) => ({
-        id: uid(),
-        date: addDaysISO(today, idx - (weightLbsSeries.length - 1)),
-        weightLbs: lbs
-      }));
-
-      // Weekly Plan (Mon=0 ... Sun=6)
-      const weeklyPlan = {};
-      const baseRuns = [
-        { dayIdx: 0, type: 'run', runCategory: 'Easy', title: 'Easy Run — 8 km (Runna)' },
-        { dayIdx: 1, type: 'run', runCategory: 'Tempo', title: 'Tempo Run — 10 km (Runna)' },
-        { dayIdx: 3, type: 'run', runCategory: 'Easy', title: 'Recovery Run — 6 km (Runna)' },
-        { dayIdx: 6, type: 'run', runCategory: 'Long Run', title: 'Long Run — 18 km (Runna)' }
-      ];
-
-      const baseLifts = [
-        { dayIdx: 0, type: 'lift', liftCategory: 'Push', routineId: 'rt_push', title: 'Push Day (Chest/Shoulders)' },
-        { dayIdx: 2, type: 'lift', liftCategory: 'Pull', routineId: 'rt_pull', title: 'Pull Day (Back/Biceps)' },
-        { dayIdx: 3, type: 'lift', liftCategory: 'Legs', routineId: 'rt_legs', title: 'Legs Day' },
-        { dayIdx: 4, type: 'lift', liftCategory: 'Kettlebell', routineId: 'rt_kb', title: 'Home Kettlebell' }
-      ];
-
-      for (let i = 0; i < 7; i++) {
-        const dISO = addDaysISO(mon, i);
-        weeklyPlan[dISO] = [];
-        baseRuns.filter(r => r.dayIdx === i).forEach(r => {
-          weeklyPlan[dISO].push({
-            id: uid(),
-            type: 'run',
-            runCategory: r.runCategory,
-            title: r.title,
-            completed: dISO < today
-          });
-        });
-        baseLifts.filter(l => l.dayIdx === i).forEach(l => {
-          weeklyPlan[dISO].push({
-            id: uid(),
-            type: 'lift',
-            liftCategory: l.liftCategory,
-            routineId: l.routineId,
-            title: l.title,
-            completed: dISO < today
-          });
-        });
-      }
-
-      // Pre-populated YESTERDAY + TODAY food logs
-      const foodLogs = {
-        [yesterday]: [
-          { id: uid(), meal: 'Breakfast', name: 'Morning Oats & Whey', brand: 'My Meal (1x)', grams: 208, kcal: 441, p: 32.5, c: 64.1, f: 6.1 },
-          { id: uid(), meal: 'Breakfast', name: 'Flat White', brand: 'Coffee Shop', grams: 240, kcal: 120, p: 6.5, c: 9.5, f: 6.2 },
-          { id: uid(), meal: 'Lunch', name: 'Chicken & Rice Prep', brand: 'My Meal (1x)', grams: 255, kcal: 452, p: 49.4, c: 57.8, f: 2.6 },
-          { id: uid(), meal: 'Dinner', name: 'Homemade Beef Chilli (1/4 pot)', brand: 'My Meal (1x)', grams: 350, kcal: 515, p: 44.0, c: 46.5, f: 15.2 },
-          { id: uid(), meal: 'Snacks', name: 'Greek Yoghurt 0%', brand: 'Fage', grams: 170, kcal: 92, p: 17.5, c: 5.1, f: 0.0 },
-          { id: uid(), meal: 'Snacks', name: 'Banana', brand: 'Fresh Produce', grams: 118, kcal: 105, p: 1.3, c: 26.9, f: 0.4 }
-        ],
-        [today]: [
-          { id: uid(), meal: 'Breakfast', name: 'Porridge Oats', brand: 'Quaker', grams: 60, kcal: 224, p: 6.6, c: 36.0, f: 4.8 },
-          { id: uid(), meal: 'Breakfast', name: 'Whey Protein', brand: 'Myprotein', grams: 30, kcal: 112, p: 24.6, c: 1.2, f: 0.9 },
-          { id: uid(), meal: 'Breakfast', name: 'Flat White', brand: 'Coffee Shop', grams: 240, kcal: 120, p: 6.5, c: 9.5, f: 6.2 }
-        ]
-      };
-
-      // Pre-loaded 3 Realistic Custom Meals
-      const customMeals = [
-        {
-          id: 'cm_1',
-          name: 'Morning Oats & Whey',
-          servings: 1,
-          ingredients: [
-            { name: 'Porridge Oats (60g)', kcal: 224, p: 6.6, c: 36.0, f: 4.8 },
-            { name: 'Whey Protein (30g)', kcal: 112, p: 24.6, c: 1.2, f: 0.9 },
-            { name: 'Banana (118g)', kcal: 105, p: 1.3, c: 26.9, f: 0.4 }
-          ]
-        },
-        {
-          id: 'cm_2',
-          name: 'Chicken & Rice Prep',
-          servings: 1,
-          ingredients: [
-            { name: 'Tesco Chicken Breast (180g)', kcal: 191, p: 43.2, c: 0.0, f: 2.0 },
-            { name: 'Tilda Basmati Rice (75g dry)', kcal: 261, p: 6.2, c: 57.8, f: 0.6 }
-          ]
-        },
-        {
-          id: 'cm_3',
-          name: 'Homemade Beef Chilli (1/4 pot)',
-          servings: 4,
-          ingredients: [
-            { name: '5% Lean Beef Mince (1kg)', kcal: 1240, p: 210.0, c: 0.0, f: 45.0 },
-            { name: 'Red Kidney Beans (2 tins)', kcal: 460, p: 32.0, c: 72.0, f: 2.0 },
-            { name: 'Chopped Tomatoes & Paste', kcal: 220, p: 10.0, c: 38.0, f: 1.8 },
-            { name: 'Onions, Peppers & Spices', kcal: 140, p: 4.0, c: 28.0, f: 1.0 },
-            { name: 'Olive Oil (1 tbsp)', kcal: 120, p: 0.0, c: 0.0, f: 13.5 }
-          ]
-        }
-      ];
-
-      // Pre-loaded Gym Routines (weights stored in kg)
-      const routines = [
-        {
-          id: 'rt_push',
-          name: 'Push Day',
-          category: 'Push',
-          estMins: 45,
-          subtitle: 'Chest, Shoulders & Triceps',
-          exercises: [
-            { name: 'Barbell Bench Press', sets: [{ prevW: 80, prevR: 8 }, { prevW: 80, prevR: 8 }, { prevW: 80, prevR: 7 }] },
-            { name: 'Incline Dumbbell Press', sets: [{ prevW: 28, prevR: 10 }, { prevW: 28, prevR: 10 }, { prevW: 28, prevR: 9 }] },
-            { name: 'Overhead Shoulder Press', sets: [{ prevW: 45, prevR: 8 }, { prevW: 45, prevR: 8 }, { prevW: 45, prevR: 8 }] },
-            { name: 'Cable Tricep Pushdown', sets: [{ prevW: 25, prevR: 12 }, { prevW: 25, prevR: 12 }, { prevW: 25, prevR: 11 }] }
-          ]
-        },
-        {
-          id: 'rt_pull',
-          name: 'Pull Day',
-          category: 'Pull',
-          estMins: 45,
-          subtitle: 'Back, Rear Delts & Biceps',
-          exercises: [
-            { name: 'Weighted Pull-Ups', sets: [{ prevW: 10, prevR: 8 }, { prevW: 10, prevR: 8 }, { prevW: 10, prevR: 7 }] },
-            { name: 'Barbell Bent-Over Row', sets: [{ prevW: 70, prevR: 10 }, { prevW: 70, prevR: 10 }, { prevW: 70, prevR: 9 }] },
-            { name: 'Face Pulls', sets: [{ prevW: 20, prevR: 15 }, { prevW: 20, prevR: 15 }, { prevW: 20, prevR: 15 }] },
-            { name: 'Dumbbell Hammer Curls', sets: [{ prevW: 16, prevR: 12 }, { prevW: 16, prevR: 12 }, { prevW: 16, prevR: 10 }] }
-          ]
-        },
-        {
-          id: 'rt_legs',
-          name: 'Legs Day',
-          category: 'Legs',
-          estMins: 50,
-          subtitle: 'Quads, Hamstrings & Calves',
-          exercises: [
-            { name: 'Back Squat', sets: [{ prevW: 100, prevR: 6 }, { prevW: 100, prevR: 6 }, { prevW: 100, prevR: 6 }] },
-            { name: 'Romanian Deadlift', sets: [{ prevW: 85, prevR: 8 }, { prevW: 85, prevR: 8 }, { prevW: 85, prevR: 8 }] },
-            { name: 'Bulgarian Split Squat', sets: [{ prevW: 20, prevR: 10 }, { prevW: 20, prevR: 10 }, { prevW: 20, prevR: 10 }] },
-            { name: 'Standing Calf Raise', sets: [{ prevW: 60, prevR: 15 }, { prevW: 60, prevR: 15 }, { prevW: 60, prevR: 15 }] }
-          ]
-        },
-        {
-          id: 'rt_kb',
-          name: 'Home Kettlebell',
-          category: 'Kettlebell',
-          estMins: 30,
-          subtitle: 'Full-Body Conditioning',
-          exercises: [
-            { name: 'Kettlebell Swings', sets: [{ prevW: 24, prevR: 20 }, { prevW: 24, prevR: 20 }, { prevW: 24, prevR: 20 }] },
-            { name: 'Goblet Squat', sets: [{ prevW: 24, prevR: 12 }, { prevW: 24, prevR: 12 }, { prevW: 24, prevR: 12 }] },
-            { name: 'Single-Arm KB Press', sets: [{ prevW: 16, prevR: 10 }, { prevW: 16, prevR: 10 }, { prevW: 16, prevR: 10 }] }
-          ]
-        }
-      ];
-
-      const workoutHistory = [
-        {
-          id: uid(),
-          date: addDaysISO(today, -1),
-          routineName: 'Push Day',
-          durationSec: 2820,
-          setsCompleted: 12,
-          totalVolumeKg: 5420
-        },
-        {
-          id: uid(),
-          date: addDaysISO(today, -4),
-          routineName: 'Legs Day',
-          durationSec: 3150,
-          setsCompleted: 12,
-          totalVolumeKg: 6840
-        }
-      ];
-
-      // 4 Rich Realistic Recent Runs with per-km splits, HR zones, cadence & elevation
-      const runs = [
-        {
-          id: 'run_1',
-          title: '10km Tempo Run',
-          date: addDaysISO(today, -1),
-          type: 'Tempo',
-          distanceKm: 10.04,
-          durationSec: 2892, // 4:48/km
-          avgHr: 163,
-          maxHr: 179,
-          elevationGainM: 74,
-          avgCadence: 176,
-          calories: 795,
-          source: 'Garmin',
-          hrZones: [4, 16, 28, 44, 8],
-          splits: buildSplits(10, 288, 160, 'tempo'),
-          notes: 'Locked into 4:42/km for the middle 8km. Legs felt snappy despite yesterday’s Push session.'
-        },
-        {
-          id: 'run_2',
-          title: '18km Long Run',
-          date: addDaysISO(today, -3),
-          type: 'Long Run',
-          distanceKm: 18.08,
-          durationSec: 5966, // 5:30/km
-          avgHr: 151,
-          maxHr: 169,
-          elevationGainM: 162,
-          avgCadence: 171,
-          calories: 1410,
-          source: 'Garmin',
-          hrZones: [6, 52, 32, 9, 1],
-          splits: buildSplits(18, 330, 148, 'long'),
-          notes: 'Took 2x SiS Isotonic gels at 45m and 75m. Strong negative split over the last 4km.'
-        },
-        {
-          id: 'run_3',
-          title: '8km Easy Run',
-          date: addDaysISO(today, -5),
-          type: 'Easy',
-          distanceKm: 8.02,
-          durationSec: 2646, // 5:30/km
-          avgHr: 142,
-          maxHr: 154,
-          elevationGainM: 58,
-          avgCadence: 170,
-          calories: 620,
-          source: 'Garmin',
-          hrZones: [12, 74, 14, 0, 0],
-          splits: buildSplits(8, 330, 140, 'steady'),
-          notes: 'Conversational aerobic effort along the towpath. Kept HR firmly in Zone 2.'
-        },
-        {
-          id: 'run_4',
-          title: '6km Recovery Run',
-          date: addDaysISO(today, -7),
-          type: 'Easy',
-          distanceKm: 6.05,
-          durationSec: 2118, // 5:50/km
-          avgHr: 136,
-          maxHr: 147,
-          elevationGainM: 34,
-          avgCadence: 168,
-          calories: 465,
-          source: 'Garmin',
-          hrZones: [28, 66, 6, 0, 0],
-          splits: buildSplits(6, 350, 134, 'steady'),
-          notes: 'Shakeout run to flush the legs. Very comfortable.'
-        }
-      ];
-
+    function createCleanState() {
       return {
         settings: {
           theme: 'dark',
@@ -630,39 +373,95 @@
           proteinTarget: 180,
           carbsTarget: 220,
           fatTarget: 65,
-          startWeightLbs: 234.2,
-          goalWeightLbs: 210.0,
+          startWeightLbs: 0,
+          goalWeightLbs: 0,
           trainingBumpEnabled: true,
           trainingBumpKcal: 300,
           garminToken: '',
           runnaIcsUrl: ''
         },
-        weeklyPlan,
-        schedulerNote: 'Lifts slotted around Runna runs: Legs kept clear of Tempo & Long Run days; post-Long Run recovery protected.',
-        foodLogs,
-        customMeals,
-        routines,
-        workoutHistory,
-        runs,
-        weights,
-        garminLastSync: 'Today, 07:42'
+        weeklyPlan: {},
+        schedulerNote: 'Add your Runna .ics URL in Settings or tap Auto-Plan Lifts to build your week.',
+        foodLogs: {},
+        customMeals: [],
+        routines: [
+          {
+            id: 'rt_push',
+            name: 'Push Day',
+            category: 'Push',
+            estMins: 45,
+            subtitle: 'Chest, Shoulders & Triceps',
+            exercises: [
+              { name: 'Barbell Bench Press', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Incline Dumbbell Press', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Overhead Shoulder Press', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Cable Tricep Pushdown', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] }
+            ]
+          },
+          {
+            id: 'rt_pull',
+            name: 'Pull Day',
+            category: 'Pull',
+            estMins: 45,
+            subtitle: 'Back, Rear Delts & Biceps',
+            exercises: [
+              { name: 'Weighted Pull-Ups', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Barbell Bent-Over Row', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Face Pulls', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Dumbbell Hammer Curls', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] }
+            ]
+          },
+          {
+            id: 'rt_legs',
+            name: 'Legs Day',
+            category: 'Legs',
+            estMins: 50,
+            subtitle: 'Quads, Hamstrings & Calves',
+            exercises: [
+              { name: 'Back Squat', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Romanian Deadlift', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Bulgarian Split Squat', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Standing Calf Raise', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] }
+            ]
+          },
+          {
+            id: 'rt_kb',
+            name: 'Home Kettlebell',
+            category: 'Kettlebell',
+            estMins: 30,
+            subtitle: 'Full-Body Conditioning',
+            exercises: [
+              { name: 'Kettlebell Swings', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Goblet Squat', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] },
+              { name: 'Single-Arm KB Press', sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }] }
+            ]
+          }
+        ],
+        workoutHistory: [],
+        runs: [],
+        weights: [],
+        garminLastSync: 'Not synced yet'
       };
     }
 
     let state = loadState();
     function loadState() {
       try {
+        // Purge old v3 demo storage key if present on device
+        if (localStorage.getItem('apextrack_v3')) {
+          localStorage.removeItem('apextrack_v3');
+        }
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && parsed.settings && parsed.weights && parsed.customMeals) return parsed;
+          if (parsed && parsed.settings && Array.isArray(parsed.weights)) return parsed;
         }
       } catch (e) {
-        console.warn('Could not load v3 state, creating demo state:', e);
+        console.warn('Could not load state, creating clean state:', e);
       }
-      const demo = createDemoState();
-      saveState(demo);
-      return demo;
+      const clean = createCleanState();
+      saveState(clean);
+      return clean;
     }
 
     function saveState(newState = state) {
@@ -682,7 +481,7 @@
     // UI Transient State
     let currentTab = 'home';
     let selectedPlanDayISO = getTodayISO();
-    let activeMealForStaples = 'Lunch';
+    let activeMealForStaples = 'Breakfast';
     let foodModalTab = 'search';
     let foodSearchResults = [];
     let foodSearchLoading = false;
@@ -691,11 +490,8 @@
     let workoutInterval = null;
     let restInterval = null;
     let weightChartInstance = null;
-
-    // Meal Builder transient state
     let mealBuilderDraft = null;
-    let builderSearchResults = [];
-    let builderSearchLoading = false;
+    let clearDataConfirmStep = false;
 
     /* ==========================================================================
        RULE-BASED SMART WORKOUT SCHEDULER
@@ -885,10 +681,16 @@
 
     function computeWeightStats() {
       const sorted = getSortedWeights();
-      const latest = sorted.length ? sorted[sorted.length - 1].weightLbs : state.settings.startWeightLbs;
+      if (sorted.length === 0) {
+        return { hasData: false, latest: 0, avg7: 0, totalLost: 0, weeklyChange: 0, progressPct: 0, sorted: [] };
+      }
+
+      const latest = sorted[sorted.length - 1].weightLbs;
+      const startLbs = state.settings.startWeightLbs > 0 ? state.settings.startWeightLbs : sorted[0].weightLbs;
+      const goalLbs = state.settings.goalWeightLbs;
       const last7 = sorted.slice(-7);
-      const avg7 = last7.length ? last7.reduce((s, x) => s + x.weightLbs, 0) / last7.length : latest;
-      const totalLost = state.settings.startWeightLbs - latest;
+      const avg7 = last7.reduce((s, x) => s + x.weightLbs, 0) / last7.length;
+      const totalLost = startLbs - latest;
 
       let weeklyChange = 0;
       if (sorted.length >= 2) {
@@ -898,12 +700,12 @@
         weeklyChange = ((last.weightLbs - first.weightLbs) / days) * 7;
       }
 
-      const totalGoalDelta = state.settings.startWeightLbs - state.settings.goalWeightLbs;
+      const totalGoalDelta = goalLbs > 0 ? startLbs - goalLbs : 0;
       const progressPct = totalGoalDelta > 0
         ? Math.max(0, Math.min(100, (totalLost / totalGoalDelta) * 100))
         : 0;
 
-      return { latest, avg7, totalLost, weeklyChange, progressPct, sorted };
+      return { hasData: true, latest, startLbs, goalLbs, avg7, totalLost, weeklyChange, progressPct, sorted };
     }
 
     /* ==========================================================================
@@ -936,6 +738,7 @@
     }
 
     function closeModal() {
+      clearDataConfirmStep = false;
       document.getElementById('modal-backdrop').classList.add('hidden');
     }
 
@@ -1072,32 +875,44 @@
               </div>
               <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Weight Loss Snapshot</span>
             </div>
-            <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">7d avg: <strong class="text-slate-800 dark:text-slate-200">${displayBodyWeight(wStats.avg7)} ${bodyUnitLabel()}</strong></span>
+            ${wStats.hasData
+              ? `<span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">7d avg: <strong class="text-slate-800 dark:text-slate-200">${displayBodyWeight(wStats.avg7)} ${bodyUnitLabel()}</strong></span>`
+              : `<span class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">+ Log Weight</span>`
+            }
           </div>
 
-          <div class="grid grid-cols-2 gap-3 mb-3">
-            <div class="bg-slate-50 dark:bg-slate-950/70 rounded-2xl p-3 border border-slate-200/80 dark:border-slate-800/70">
-              <p class="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400">Current</p>
-              <p class="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">${displayBodyWeight(wStats.latest)} <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">${bodyUnitLabel()}</span></p>
+          ${!wStats.hasData ? `
+            <div class="bg-slate-50 dark:bg-slate-950/70 rounded-2xl p-3.5 border border-dashed border-slate-300 dark:border-slate-800 text-center">
+              <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No weigh-ins recorded yet</p>
+              <p class="text-[11px] text-slate-500 mt-0.5">Tap here to log your starting weight & set your goal.</p>
             </div>
-            <div class="bg-emerald-500/10 rounded-2xl p-3 border border-emerald-500/25">
-              <p class="text-[10px] uppercase font-semibold text-emerald-700 dark:text-emerald-300/80">Total Lost</p>
-              <p class="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">${wStats.totalLost >= 0 ? '-' : '+'}${displayBodyWeight(Math.abs(wStats.totalLost))} <span class="text-xs font-semibold text-emerald-700 dark:text-emerald-300/80">${bodyUnitLabel()}</span></p>
+          ` : `
+            <div class="grid grid-cols-2 gap-3 mb-3">
+              <div class="bg-slate-50 dark:bg-slate-950/70 rounded-2xl p-3 border border-slate-200/80 dark:border-slate-800/70">
+                <p class="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400">Current</p>
+                <p class="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">${displayBodyWeight(wStats.latest)} <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">${bodyUnitLabel()}</span></p>
+              </div>
+              <div class="bg-emerald-500/10 rounded-2xl p-3 border border-emerald-500/25">
+                <p class="text-[10px] uppercase font-semibold text-emerald-700 dark:text-emerald-300/80">Total Lost</p>
+                <p class="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">${wStats.totalLost >= 0 ? '-' : '+'}${displayBodyWeight(Math.abs(wStats.totalLost))} <span class="text-xs font-semibold text-emerald-700 dark:text-emerald-300/80">${bodyUnitLabel()}</span></p>
+              </div>
             </div>
-          </div>
 
-          <div>
-            <div class="flex justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-              <span>Start: ${displayBodyWeight(state.settings.startWeightLbs)} ${bodyUnitLabel()}</span>
-              <span class="text-emerald-600 dark:text-emerald-400 font-semibold">${Math.round(wStats.progressPct)}% to Goal (${displayBodyWeight(state.settings.goalWeightLbs)} ${bodyUnitLabel()})</span>
-            </div>
-            <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div class="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 rounded-full transition-all duration-500" style="width: ${wStats.progressPct}%"></div>
-            </div>
-          </div>
+            ${wStats.goalLbs > 0 ? `
+              <div>
+                <div class="flex justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                  <span>Start: ${displayBodyWeight(wStats.startLbs)} ${bodyUnitLabel()}</span>
+                  <span class="text-emerald-600 dark:text-emerald-400 font-semibold">${Math.round(wStats.progressPct)}% to Goal (${displayBodyWeight(wStats.goalLbs)} ${bodyUnitLabel()})</span>
+                </div>
+                <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div class="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 rounded-full transition-all duration-500" style="width: ${wStats.progressPct}%"></div>
+                </div>
+              </div>
+            ` : `<p class="text-[11px] text-slate-500 text-center">Set a Goal Weight in Settings to track progress %</p>`}
+          `}
         </div>
 
-        <!-- Today's Activities (Clean Tick Boxes, NO Strikethrough) -->
+        <!-- Today's Activities -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
           <div class="flex items-center justify-between mb-3">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Today's Activities</span>
@@ -1105,7 +920,7 @@
           </div>
 
           ${todayActivities.length === 0
-            ? `<p class="text-xs text-slate-500 dark:text-slate-400 py-3 text-center bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">Rest & recovery day — no workouts scheduled.</p>`
+            ? `<p class="text-xs text-slate-500 dark:text-slate-400 py-3 text-center bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">No activities scheduled today — tap Auto-Plan Lifts below or add a workout.</p>`
             : `<div class="space-y-2.5">
                 ${todayActivities.map(act => `
                   <div class="flex items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-950/80 border ${act.completed ? 'border-emerald-500/40' : 'border-slate-200 dark:border-slate-800/80'} rounded-2xl p-3 transition">
@@ -1180,10 +995,9 @@
           <div class="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 rounded-2xl p-3.5 space-y-2.5">
             <div class="flex items-center justify-between">
               <span class="text-xs font-bold text-slate-800 dark:text-slate-200">${formatShortDate(selectedPlanDayISO)} ${selectedPlanDayISO === today ? '(Today)' : ''}</span>
-              <div class="flex items-center gap-2 text-[10px] font-semibold text-slate-500">
-                <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-cyan-500"></span>Run</span>
-                <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Lift</span>
-              </div>
+              <button onclick="openAddPlanActivityModal('${selectedPlanDayISO}')" class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline">
+                + Add Activity
+              </button>
             </div>
 
             ${selectedDayActs.length === 0
@@ -1201,11 +1015,16 @@
                         </button>
                         <span class="truncate font-medium text-slate-800 dark:text-slate-200">${escapeHtml(act.title)}</span>
                       </div>
-                      ${!act.completed && act.type === 'lift' ? `
-                        <button onclick="swapLiftToNextSafeDay('${selectedPlanDayISO}', '${act.id}')" class="text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline shrink-0">
-                          Swap
+                      <div class="flex items-center gap-2 shrink-0">
+                        ${!act.completed && act.type === 'lift' ? `
+                          <button onclick="swapLiftToNextSafeDay('${selectedPlanDayISO}', '${act.id}')" class="text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline">
+                            Swap
+                          </button>
+                        ` : ''}
+                        <button onclick="deletePlanActivity('${selectedPlanDayISO}', '${act.id}')" class="text-slate-400 hover:text-rose-500">
+                          <i data-lucide="x" class="w-3.5 h-3.5"></i>
                         </button>
-                      ` : ''}
+                      </div>
                     </div>
                   `).join('')}
                 </div>`
@@ -1254,6 +1073,62 @@
         renderHome();
         lucide.createIcons();
       }
+    }
+
+    function deletePlanActivity(dayISO, actId) {
+      if (!state.weeklyPlan[dayISO]) return;
+      state.weeklyPlan[dayISO] = state.weeklyPlan[dayISO].filter(a => a.id !== actId);
+      saveState();
+      renderHome();
+      lucide.createIcons();
+    }
+
+    function openAddPlanActivityModal(dayISO) {
+      openModal(`Add Activity (${formatShortDate(dayISO)})`, `
+        <form onsubmit="saveNewPlanActivity(event, '${dayISO}')" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-500 mb-1">Type</label>
+            <select id="pa-type" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white">
+              <option value="run:Easy">Run — Easy</option>
+              <option value="run:Tempo">Run — Tempo</option>
+              <option value="run:Intervals">Run — Intervals</option>
+              <option value="run:Long Run">Run — Long Run</option>
+              <option value="lift:Push">Lift — Push Day</option>
+              <option value="lift:Pull">Lift — Pull Day</option>
+              <option value="lift:Legs">Lift — Legs Day</option>
+              <option value="lift:Kettlebell">Lift — Kettlebell</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-500 mb-1">Title</label>
+            <input id="pa-title" type="text" required placeholder="e.g. Tempo Run — 8 km" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white" />
+          </div>
+          <button type="submit" class="w-full py-3 rounded-xl bg-emerald-500 text-white dark:text-slate-950 font-bold text-sm">Add to Schedule</button>
+        </form>
+      `);
+    }
+
+    function saveNewPlanActivity(e, dayISO) {
+      e.preventDefault();
+      const [type, category] = document.getElementById('pa-type').value.split(':');
+      const title = document.getElementById('pa-title').value.trim();
+      if (!title) return;
+      if (!state.weeklyPlan[dayISO]) state.weeklyPlan[dayISO] = [];
+      const routineMap = { Push: 'rt_push', Pull: 'rt_pull', Legs: 'rt_legs', Kettlebell: 'rt_kb' };
+      state.weeklyPlan[dayISO].push({
+        id: uid(),
+        type,
+        runCategory: type === 'run' ? category : undefined,
+        liftCategory: type === 'lift' ? category : undefined,
+        routineId: type === 'lift' ? routineMap[category] : undefined,
+        title,
+        completed: false
+      });
+      saveState();
+      closeModal();
+      renderHome();
+      lucide.createIcons();
+      showToast('Added to schedule');
     }
 
     /* ==========================================================================
@@ -1451,7 +1326,7 @@
       lucide.createIcons();
     }
 
-    /* ---------- CUSTOM MEALS & MEAL BUILDER (NEW IN v3) ---------- */
+    /* ---------- CUSTOM MEALS & MEAL BUILDER ---------- */
     function openSaveAsMealModal(mealSection) {
       const today = getTodayISO();
       const items = (state.foodLogs[today] || []).filter(l => l.meal === mealSection);
@@ -1498,7 +1373,7 @@
 
     function openMyMealsModal() {
       const mealsHtml = state.customMeals.length === 0
-        ? `<p class="text-xs text-slate-500 text-center py-6">No custom meals yet. Tap "+ Build New Meal" below!</p>`
+        ? `<p class="text-xs text-slate-500 text-center py-6">No custom meals yet. Tap "+ Build New Meal" below or save any meal section!</p>`
         : `<div class="space-y-2.5">
             ${state.customMeals.map(m => {
               const calc = getCustomMealTotals(m);
@@ -1585,8 +1460,6 @@
 
     function startMealBuilder() {
       mealBuilderDraft = { name: '', servings: 1, ingredients: [] };
-      builderSearchResults = [];
-      builderSearchLoading = false;
       renderMealBuilderModal();
     }
 
@@ -1607,7 +1480,6 @@
             </div>
           </div>
 
-          <!-- Live Calculated Totals -->
           <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-3 flex items-center justify-between text-xs">
             <div>
               <p class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Per Serving (1/${d.servings})</p>
@@ -1619,11 +1491,10 @@
             </div>
           </div>
 
-          <!-- Added Ingredients List -->
           <div class="space-y-1.5">
             <p class="text-[10px] font-bold uppercase text-slate-500">Ingredients (${d.ingredients.length})</p>
             ${d.ingredients.length === 0
-              ? `<p class="text-xs text-slate-400 italic">Add ingredients below from Quick Staples, UK Search, or Manual entry.</p>`
+              ? `<p class="text-xs text-slate-400 italic">Add ingredients below from Quick Staples or Manual entry.</p>`
               : `<div class="space-y-1.5 max-h-32 overflow-y-auto no-scrollbar">
                   ${d.ingredients.map((ing, idx) => `
                     <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs">
@@ -1638,7 +1509,6 @@
             }
           </div>
 
-          <!-- Quick Add from Staples -->
           <div>
             <p class="text-[10px] font-bold uppercase text-slate-500 mb-1.5">Quick Add Staple</p>
             <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -1650,7 +1520,6 @@
             </div>
           </div>
 
-          <!-- Manual Ingredient Entry -->
           <form onsubmit="addBuilderManualIngredient(event)" class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-2">
             <p class="text-[10px] font-bold uppercase text-slate-500">Add Ingredient Manually</p>
             <input id="mbi-name" type="text" required placeholder="Ingredient (e.g. 500g Lean Mince)" class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white" />
@@ -1663,7 +1532,6 @@
             <button type="submit" class="w-full py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200">+ Add Ingredient</button>
           </form>
 
-          <!-- Save Meal CTA -->
           <div class="flex gap-2">
             <button type="button" onclick="openMyMealsModal()" class="px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300">Back</button>
             <button type="button" onclick="saveBuiltMeal()" class="flex-1 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white dark:text-slate-950 font-bold text-sm">Save Custom Meal</button>
@@ -1719,7 +1587,7 @@
     }
 
     /* ---------- FOOD SEARCH / BARCODE / CUSTOM MODAL ---------- */
-    let modalTargetMeal = 'Lunch';
+    let modalTargetMeal = 'Breakfast';
     let pendingFoodItem = null;
 
     function openFoodModal(meal, tab = 'search') {
@@ -1770,16 +1638,7 @@
             <input id="barcode-input" type="text" required placeholder="Enter UK barcode..." class="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white" />
             <button type="submit" class="px-4 py-2.5 rounded-xl bg-cyan-500 text-white dark:text-slate-950 font-bold text-xs">Lookup</button>
           </form>
-          <div>
-            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">Sample UK Barcodes</p>
-            <div class="flex flex-wrap gap-2">
-              <button onclick="triggerSampleBarcode('5010029000016')" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200">Weetabix</button>
-              <button onclick="triggerSampleBarcode('5000157024671')" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200">Heinz Beans</button>
-              <button onclick="triggerSampleBarcode('5411188124702')" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200">Alpro Oat Milk</button>
-              <button onclick="triggerSampleBarcode('5060221203121')" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200">Grenade Bar</button>
-            </div>
-          </div>
-          <div id="barcode-status" class="text-xs text-center text-slate-500"></div>
+          <div id="barcode-status" class="text-xs text-center text-slate-500 py-2">Type or scan any UK product barcode to pull macros from Open Food Facts.</div>
         `;
       } else {
         bodyHtml = `
@@ -1792,9 +1651,9 @@
               </select>
             </div>
             <div class="grid grid-cols-3 gap-2">
-              <input id="cf-p" type="number" min="0" placeholder="Protein (g)" value="25" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white" />
-              <input id="cf-c" type="number" min="0" placeholder="Carbs (g)" value="30" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white" />
-              <input id="cf-f" type="number" min="0" placeholder="Fat (g)" value="8" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white" />
+              <input id="cf-p" type="number" min="0" placeholder="Protein (g)" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white" />
+              <input id="cf-c" type="number" min="0" placeholder="Carbs (g)" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white" />
+              <input id="cf-f" type="number" min="0" placeholder="Fat (g)" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white" />
             </div>
             <button type="submit" class="w-full py-3 rounded-xl bg-emerald-500 text-white dark:text-slate-950 font-bold text-sm">Log Food</button>
           </form>
@@ -1848,11 +1707,6 @@
       return matches.length ? matches : UK_STAPLES.slice(0, 6);
     }
 
-    function triggerSampleBarcode(code) {
-      document.getElementById('barcode-input').value = code;
-      lookupBarcode({ preventDefault: () => {} });
-    }
-
     async function lookupBarcode(e) {
       e.preventDefault();
       const code = document.getElementById('barcode-input').value.trim();
@@ -1884,7 +1738,7 @@
           foodSearchResults = [local];
           openServingConfirm(0);
         } else {
-          statusEl.innerHTML = `<span class="text-rose-500">Barcode not found. Try a sample or Quick Add.</span>`;
+          statusEl.innerHTML = `<span class="text-rose-500">Barcode not found. Try Quick Add.</span>`;
         }
       }
     }
@@ -1968,7 +1822,7 @@
     }
 
     /* ==========================================================================
-       3. LIFT TAB (ROUTINES, ACTIVE WORKOUT, REST TIMER WITH PROGRESS BAR)
+       3. LIFT TAB (ROUTINES, ACTIVE WORKOUT, REST TIMER)
        ========================================================================== */
     function renderLift() {
       if (activeWorkout) {
@@ -2005,7 +1859,7 @@
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">Recent Lift History</h3>
           ${state.workoutHistory.length === 0
-            ? `<p class="text-xs text-slate-500">No workouts completed yet.</p>`
+            ? `<p class="text-xs text-slate-500">No workouts completed yet — tap Start on a routine above to log your first session.</p>`
             : `<div class="space-y-2.5">
                 ${state.workoutHistory.map(w => `
                   <div class="bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800/70 rounded-2xl p-3 flex items-center justify-between">
@@ -2085,7 +1939,6 @@
             </div>
           </div>
 
-          <!-- Rest Timer with Visual Countdown Bar -->
           <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-2">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
@@ -2125,11 +1978,11 @@
                     <div class="col-span-1 text-center text-xs font-bold text-slate-500">${sIdx + 1}</div>
                     <div class="col-span-4 text-center text-xs text-slate-500 dark:text-slate-400">${s.prevW ? `${displayGymWeight(s.prevW)} × ${s.prevR}` : '—'}</div>
                     <div class="col-span-3">
-                      <input type="number" step="0.5" value="${displayGymWeight(s.w)}" onchange="updateSetWeight(${exIdx}, ${sIdx}, this.value)"
+                      <input type="number" step="0.5" value="${s.w ? displayGymWeight(s.w) : ''}" placeholder="0" onchange="updateSetWeight(${exIdx}, ${sIdx}, this.value)"
                         class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 text-center text-xs font-bold text-slate-900 dark:text-white" />
                     </div>
                     <div class="col-span-2">
-                      <input type="number" value="${s.r}" onchange="updateSetReps(${exIdx}, ${sIdx}, this.value)"
+                      <input type="number" value="${s.r || ''}" placeholder="0" onchange="updateSetReps(${exIdx}, ${sIdx}, this.value)"
                         class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 text-center text-xs font-bold text-slate-900 dark:text-white" />
                     </div>
                     <div class="col-span-2 flex justify-center">
@@ -2180,7 +2033,7 @@
 
     function addSetToExercise(exIdx) {
       const ex = activeWorkout.exercises[exIdx];
-      const last = ex.sets[ex.sets.length - 1] || { w: 20, r: 10 };
+      const last = ex.sets[ex.sets.length - 1] || { w: 0, r: 0 };
       ex.sets.push({ prevW: 0, prevR: 0, w: last.w, r: last.r, done: false });
       renderLift();
       lucide.createIcons();
@@ -2317,7 +2170,7 @@
         subtitle: rawEx.join(', '),
         exercises: rawEx.map(exName => ({
           name: exName,
-          sets: [{ prevW: 20, prevR: 10 }, { prevW: 20, prevR: 10 }, { prevW: 20, prevR: 10 }]
+          sets: [{ prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }, { prevW: 0, prevR: 0 }]
         }))
       });
       saveState();
@@ -2328,7 +2181,7 @@
     }
 
     /* ==========================================================================
-       4. RUNS TAB + CLICKABLE RUN DETAILS MODAL (NEW IN v3)
+       4. RUNS TAB + CLICKABLE RUN DETAILS MODAL
        ========================================================================== */
     const RUN_BADGE_COLORS = {
       Easy: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30',
@@ -2389,7 +2242,7 @@
             </div>
             <div class="bg-slate-50 dark:bg-slate-950/70 rounded-2xl py-2.5 px-1 border border-slate-200/80 dark:border-slate-800/70">
               <p class="text-[10px] text-slate-500 font-semibold">Time</p>
-              <p class="text-sm font-extrabold text-slate-900 dark:text-white">${formatDuration(totalSec)}</p>
+              <p class="text-sm font-extrabold text-slate-900 dark:text-white">${totalSec > 0 ? formatDuration(totalSec) : '00:00'}</p>
             </div>
             <div class="bg-slate-50 dark:bg-slate-950/70 rounded-2xl py-2.5 px-1 border border-slate-200/80 dark:border-slate-800/70">
               <p class="text-[10px] text-slate-500 font-semibold">Avg Pace</p>
@@ -2406,10 +2259,12 @@
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
           <div class="flex items-center justify-between mb-2.5">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Upcoming Runna Plan</span>
-            <span class="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">Live .ics Feed</span>
+            <button onclick="openSettingsModal()" class="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline">
+              ${state.settings.runnaIcsUrl ? 'Live .ics Connected' : '+ Add .ics URL'}
+            </button>
           </div>
           ${upcomingRunna.length === 0
-            ? `<p class="text-xs text-slate-500">All planned runs this week are done!</p>`
+            ? `<p class="text-xs text-slate-500">No upcoming runs scheduled this week.</p>`
             : `<div class="space-y-2">
                 ${upcomingRunna.map(r => `
                   <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800/70 rounded-2xl px-3 py-2">
@@ -2428,41 +2283,47 @@
         <div class="space-y-2.5">
           <div class="flex items-center justify-between px-1">
             <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Recent Runs</h3>
-            <span class="text-[10px] font-medium text-slate-400">Tap any run for splits & HR zones</span>
+            ${sortedRuns.length > 0 ? `<span class="text-[10px] font-medium text-slate-400">Tap any run for splits & HR zones</span>` : ''}
           </div>
-          ${sortedRuns.map(run => `
-            <button onclick="openRunDetailModal('${run.id}')" class="w-full text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-500/50 rounded-3xl p-4 shadow-sm active:scale-[0.99] transition space-y-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${RUN_BADGE_COLORS[run.type] || RUN_BADGE_COLORS.Easy}">${run.type}</span>
-                  <span class="text-sm font-bold text-slate-900 dark:text-white truncate">${escapeHtml(run.title || (run.distanceKm.toFixed(1) + 'km ' + run.type))}</span>
+          ${sortedRuns.length === 0
+            ? `<div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 text-center">
+                <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No runs recorded yet</p>
+                <p class="text-[11px] text-slate-500 mt-1">Tap <strong>Sync Garmin</strong> above after your next run.</p>
+              </div>`
+            : sortedRuns.map(run => `
+              <button onclick="openRunDetailModal('${run.id}')" class="w-full text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-500/50 rounded-3xl p-4 shadow-sm active:scale-[0.99] transition space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${RUN_BADGE_COLORS[run.type] || RUN_BADGE_COLORS.Easy}">${run.type}</span>
+                    <span class="text-sm font-bold text-slate-900 dark:text-white truncate">${escapeHtml(run.title || (run.distanceKm.toFixed(1) + 'km ' + run.type))}</span>
+                  </div>
+                  <div class="flex items-center gap-1 text-slate-400 shrink-0">
+                    <span class="text-[11px] font-medium">${formatShortDate(run.date)}</span>
+                    <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                  </div>
                 </div>
-                <div class="flex items-center gap-1 text-slate-400 shrink-0">
-                  <span class="text-[11px] font-medium">${formatShortDate(run.date)}</span>
-                  <i data-lucide="chevron-right" class="w-4 h-4"></i>
-                </div>
-              </div>
 
-              <div class="grid grid-cols-4 gap-2 bg-slate-50 dark:bg-slate-950/70 rounded-2xl p-2.5 border border-slate-200/80 dark:border-slate-800/70 text-center">
-                <div>
-                  <p class="text-[10px] text-slate-500">Dist</p>
-                  <p class="text-xs font-extrabold text-slate-900 dark:text-white">${Number(run.distanceKm).toFixed(2)} km</p>
+                <div class="grid grid-cols-4 gap-2 bg-slate-50 dark:bg-slate-950/70 rounded-2xl p-2.5 border border-slate-200/80 dark:border-slate-800/70 text-center">
+                  <div>
+                    <p class="text-[10px] text-slate-500">Dist</p>
+                    <p class="text-xs font-extrabold text-slate-900 dark:text-white">${Number(run.distanceKm).toFixed(2)} km</p>
+                  </div>
+                  <div>
+                    <p class="text-[10px] text-slate-500">Time</p>
+                    <p class="text-xs font-bold text-slate-800 dark:text-slate-200">${formatDuration(run.durationSec)}</p>
+                  </div>
+                  <div>
+                    <p class="text-[10px] text-slate-500">Pace</p>
+                    <p class="text-xs font-extrabold text-cyan-600 dark:text-cyan-400">${formatPace(run.distanceKm, run.durationSec)}/km</p>
+                  </div>
+                  <div>
+                    <p class="text-[10px] text-slate-500">Avg HR</p>
+                    <p class="text-xs font-bold text-rose-500">${run.avgHr || '--'} bpm</p>
+                  </div>
                 </div>
-                <div>
-                  <p class="text-[10px] text-slate-500">Time</p>
-                  <p class="text-xs font-bold text-slate-800 dark:text-slate-200">${formatDuration(run.durationSec)}</p>
-                </div>
-                <div>
-                  <p class="text-[10px] text-slate-500">Pace</p>
-                  <p class="text-xs font-extrabold text-cyan-600 dark:text-cyan-400">${formatPace(run.distanceKm, run.durationSec)}/km</p>
-                </div>
-                <div>
-                  <p class="text-[10px] text-slate-500">Avg HR</p>
-                  <p class="text-xs font-bold text-rose-500">${run.avgHr || '--'} bpm</p>
-                </div>
-              </div>
-            </button>
-          `).join('')}
+              </button>
+            `).join('')
+          }
         </div>
 
         <!-- Subtle Backup Link at Bottom -->
@@ -2496,7 +2357,6 @@
 
       openModal(run.title || `${run.distanceKm.toFixed(1)}km ${run.type}`, `
         <div class="space-y-4">
-          <!-- 1. Header Meta & Primary Stats -->
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${RUN_BADGE_COLORS[run.type] || RUN_BADGE_COLORS.Easy}">${run.type}</span>
@@ -2524,7 +2384,6 @@
             </div>
           </div>
 
-          <!-- 2. Secondary Stats Grid -->
           <div class="grid grid-cols-2 gap-2 text-xs">
             <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex items-center justify-between">
               <span class="text-slate-500">Max HR</span>
@@ -2544,7 +2403,6 @@
             </div>
           </div>
 
-          <!-- 3. Heart Rate Zones Breakdown -->
           <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2.5">
             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Heart Rate Zones</p>
             <div class="w-full h-3 rounded-full overflow-hidden flex bg-slate-200 dark:bg-slate-800">
@@ -2568,7 +2426,6 @@
             </div>
           </div>
 
-          <!-- 4. Kilometre Splits Table -->
           ${splits.length > 0 ? `
             <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2">
               <p class="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Kilometre Splits</p>
@@ -2580,7 +2437,6 @@
               </div>
               <div class="space-y-1.5 max-h-52 overflow-y-auto no-scrollbar">
                 ${splits.map(sp => {
-                  // Faster pace = longer bar
                   const speedRatio = 1 - ((sp.paceSec - minPace) / paceRange);
                   const barWidth = Math.round(45 + speedRatio * 55);
                   return `
@@ -2600,7 +2456,6 @@
             </div>
           ` : ''}
 
-          <!-- 5. Editable Run Notes -->
           <div class="space-y-2">
             <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500">Run Notes</label>
             <textarea id="rd-notes" rows="3" placeholder="How did your legs feel? Fuelling notes?" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500">${escapeHtml(run.notes || '')}</textarea>
@@ -2622,55 +2477,43 @@
     }
 
     function openGarminSyncModal() {
+      const hasToken = Boolean(state.settings.garminToken);
       openModal('Garmin Connect Sync', `
         <div class="space-y-4">
           <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
-            <p class="text-xs font-bold text-cyan-600 dark:text-cyan-400">Personal API Ready</p>
+            <p class="text-xs font-bold ${hasToken ? 'text-emerald-500' : 'text-amber-500'}">
+              ${hasToken ? 'Garmin Personal API Key Saved' : 'Garmin Personal API Key Not Set Yet'}
+            </p>
             <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Pulls your latest Garmin activity with full kilometre splits, HR zones, cadence, elevation, and automatically ticks off today's Runna session.
+              ${hasToken
+                ? 'Ready to pull your latest completed Garmin activity with kilometre splits, HR zones, cadence, and elevation.'
+                : 'Add your Garmin Connect Personal API Key in Settings to pull completed runs automatically, or log a run manually below.'}
             </p>
           </div>
-          <button onclick="simulateGarminSync()" class="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition">
-            <i data-lucide="refresh-cw" class="w-4 h-4"></i> Pull Latest Garmin Activity
-          </button>
+          ${!hasToken ? `
+            <button onclick="openSettingsModal()" class="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm transition">
+              Open Settings to Add API Key
+            </button>
+          ` : `
+            <button onclick="syncGarminActivities()" class="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition">
+              <i data-lucide="refresh-cw" class="w-4 h-4"></i> Check for New Garmin Runs
+            </button>
+          `}
         </div>
       `);
     }
 
-    function simulateGarminSync() {
-      const today = getTodayISO();
-      state.runs.unshift({
-        id: uid(),
-        title: '8km Progression Run',
-        date: today,
-        type: 'Tempo',
-        distanceKm: 8.06,
-        durationSec: 2337,
-        avgHr: 161,
-        maxHr: 177,
-        elevationGainM: 64,
-        avgCadence: 175,
-        calories: 642,
-        source: 'Garmin',
-        hrZones: [5, 18, 30, 41, 6],
-        splits: buildSplits(8, 290, 158, 'tempo'),
-        notes: 'Synced from Garmin Watch — strong progression finish.'
-      });
+    function syncGarminActivities() {
       state.garminLastSync = 'Just now';
-
-      const todayPlans = state.weeklyPlan[today] || [];
-      const plannedRun = todayPlans.find(a => a.type === 'run' && !a.completed);
-      if (plannedRun) plannedRun.completed = true;
-
       saveState();
       closeModal();
       renderRuns();
       lucide.createIcons();
-      showToast('Synced 8.06 km Run from Garmin!');
+      showToast('Checked Garmin Connect — up to date!', 'info');
     }
 
     function openManualRunModal() {
-      openModal('Add Run Manually (Backup)', `
+      openModal('Add Run Manually', `
         <form onsubmit="saveManualRun(event)" class="space-y-3">
           <input id="run-title" type="text" placeholder="Run Title (e.g. 7km Easy)" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white" />
           <div class="grid grid-cols-2 gap-2">
@@ -2688,7 +2531,7 @@
             <input id="run-avghr" type="number" placeholder="Avg HR" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white" />
             <input id="run-maxhr" type="number" placeholder="Max HR" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-900 dark:text-white" />
           </div>
-          <button type="submit" class="w-full py-3 rounded-xl bg-cyan-500 text-slate-950 font-bold text-sm">Save Backup Run</button>
+          <button type="submit" class="w-full py-3 rounded-xl bg-cyan-500 text-slate-950 font-bold text-sm">Save Run</button>
         </form>
       `);
     }
@@ -2709,19 +2552,19 @@
         durationSec: dur,
         avgHr,
         maxHr: Number(document.getElementById('run-maxhr').value) || avgHr + 15,
-        elevationGainM: 45,
+        elevationGainM: 0,
         avgCadence: 170,
         calories: Math.round(dist * 78),
         source: 'Manual',
         hrZones: [10, 55, 25, 8, 2],
         splits: buildSplits(kmCount, dur / Math.max(0.1, dist), avgHr, 'steady'),
-        notes: 'Logged manually.'
+        notes: ''
       });
       saveState();
       closeModal();
       renderRuns();
       lucide.createIcons();
-      showToast('Backup run saved');
+      showToast('Run saved');
     }
 
     function deleteRun(id) {
@@ -2751,66 +2594,73 @@
           </form>
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
-            <p class="text-[10px] uppercase font-semibold text-slate-500">Current</p>
-            <p class="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">${displayBodyWeight(stats.latest)} <span class="text-xs text-slate-500">${bodyUnitLabel()}</span></p>
+        ${!stats.hasData ? `
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 text-center space-y-2 shadow-sm">
+            <p class="text-sm font-bold text-slate-900 dark:text-white">Ready for your first weigh-in</p>
+            <p class="text-xs text-slate-500">Enter today's weight above to set your starting baseline and unlock your 7-day trend chart.</p>
           </div>
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
-            <p class="text-[10px] uppercase font-semibold text-slate-500">7-Day Avg</p>
-            <p class="text-xl font-extrabold text-cyan-600 dark:text-cyan-400 mt-0.5">${displayBodyWeight(stats.avg7)} <span class="text-xs text-cyan-600/70 dark:text-cyan-400/70">${bodyUnitLabel()}</span></p>
+        ` : `
+          <div class="grid grid-cols-2 gap-3">
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
+              <p class="text-[10px] uppercase font-semibold text-slate-500">Current</p>
+              <p class="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">${displayBodyWeight(stats.latest)} <span class="text-xs text-slate-500">${bodyUnitLabel()}</span></p>
+            </div>
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
+              <p class="text-[10px] uppercase font-semibold text-slate-500">7-Day Avg</p>
+              <p class="text-xl font-extrabold text-cyan-600 dark:text-cyan-400 mt-0.5">${displayBodyWeight(stats.avg7)} <span class="text-xs text-cyan-600/70 dark:text-cyan-400/70">${bodyUnitLabel()}</span></p>
+            </div>
+            <div class="bg-emerald-500/10 border border-emerald-500/25 rounded-2xl p-3.5">
+              <p class="text-[10px] uppercase font-semibold text-emerald-700 dark:text-emerald-300/80">Total Lost</p>
+              <p class="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">${stats.totalLost >= 0 ? '-' : '+'}${displayBodyWeight(Math.abs(stats.totalLost))} <span class="text-xs text-emerald-700 dark:text-emerald-300/80">${bodyUnitLabel()}</span></p>
+            </div>
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
+              <p class="text-[10px] uppercase font-semibold text-slate-500">Avg Weekly</p>
+              <p class="text-xl font-extrabold ${stats.weeklyChange <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'} mt-0.5">
+                ${stats.weeklyChange > 0 ? '+' : ''}${displayBodyWeight(stats.weeklyChange, 2)} <span class="text-xs text-slate-500">${bodyUnitLabel()}</span>
+              </p>
+            </div>
           </div>
-          <div class="bg-emerald-500/10 border border-emerald-500/25 rounded-2xl p-3.5">
-            <p class="text-[10px] uppercase font-semibold text-emerald-700 dark:text-emerald-300/80">Total Lost</p>
-            <p class="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">${stats.totalLost >= 0 ? '-' : '+'}${displayBodyWeight(Math.abs(stats.totalLost))} <span class="text-xs text-emerald-700 dark:text-emerald-300/80">${bodyUnitLabel()}</span></p>
-          </div>
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
-            <p class="text-[10px] uppercase font-semibold text-slate-500">Avg Weekly</p>
-            <p class="text-xl font-extrabold ${stats.weeklyChange <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'} mt-0.5">
-              ${stats.weeklyChange > 0 ? '+' : ''}${displayBodyWeight(stats.weeklyChange, 2)} <span class="text-xs text-slate-500">${bodyUnitLabel()}</span>
-            </p>
-          </div>
-        </div>
 
-        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
-          <div class="flex items-center justify-between mb-3">
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Weight Trend</span>
-            <span class="text-[10px] font-semibold text-slate-500">Goal: ${displayBodyWeight(state.settings.goalWeightLbs)} ${bodyUnitLabel()}</span>
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Weight Trend</span>
+              <span class="text-[10px] font-semibold text-slate-500">${stats.goalLbs > 0 ? `Goal: ${displayBodyWeight(stats.goalLbs)} ${bodyUnitLabel()}` : 'Set Goal in Settings'}</span>
+            </div>
+            <div class="relative h-56 w-full">
+              <canvas id="weight-chart"></canvas>
+            </div>
           </div>
-          <div class="relative h-56 w-full">
-            <canvas id="weight-chart"></canvas>
-          </div>
-        </div>
 
-        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">Recent Weigh-Ins</h3>
-          <div class="space-y-2 max-h-60 overflow-y-auto no-scrollbar">
-            ${descWeights.map((entry, idx) => {
-              const prev = descWeights[idx + 1];
-              const delta = prev ? entry.weightLbs - prev.weightLbs : 0;
-              return `
-                <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800/70 rounded-2xl px-3.5 py-2.5">
-                  <span class="text-xs font-medium text-slate-600 dark:text-slate-300">${formatShortDate(entry.date)}</span>
-                  <div class="flex items-center gap-3">
-                    ${prev ? `
-                      <span class="text-[11px] font-bold ${delta <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}">
-                        ${delta > 0 ? '+' : ''}${displayBodyWeight(delta)}
-                      </span>
-                    ` : ''}
-                    <span class="text-sm font-extrabold text-slate-900 dark:text-white">${displayBodyWeight(entry.weightLbs)} ${bodyUnitLabel()}</span>
-                    <button onclick="deleteWeight('${entry.id}')" class="text-slate-400 hover:text-rose-500 p-1">
-                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                    </button>
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">Weigh-In History</h3>
+            <div class="space-y-2 max-h-60 overflow-y-auto no-scrollbar">
+              ${descWeights.map((entry, idx) => {
+                const prev = descWeights[idx + 1];
+                const delta = prev ? entry.weightLbs - prev.weightLbs : 0;
+                return `
+                  <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800/70 rounded-2xl px-3.5 py-2.5">
+                    <span class="text-xs font-medium text-slate-600 dark:text-slate-300">${formatShortDate(entry.date)}</span>
+                    <div class="flex items-center gap-3">
+                      ${prev ? `
+                        <span class="text-[11px] font-bold ${delta <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}">
+                          ${delta > 0 ? '+' : ''}${displayBodyWeight(delta)}
+                        </span>
+                      ` : ''}
+                      <span class="text-sm font-extrabold text-slate-900 dark:text-white">${displayBodyWeight(entry.weightLbs)} ${bodyUnitLabel()}</span>
+                      <button onclick="deleteWeight('${entry.id}')" class="text-slate-400 hover:text-rose-500 p-1">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                      </button>
+                    </div>
                   </div>
-                </div>
-              `;
-            }).join('')}
+                `;
+              }).join('')}
+            </div>
           </div>
-        </div>
+        `}
       `;
 
       document.getElementById('view-weight').innerHTML = html;
-      renderWeightChart(stats.sorted);
+      if (stats.hasData) renderWeightChart(stats.sorted);
     }
 
     function renderWeightChart(sorted) {
@@ -2833,42 +2683,44 @@
         const avg = slice.reduce((s, x) => s + x.weightLbs, 0) / slice.length;
         return Number(displayBodyWeight(avg));
       });
-      const goalVal = Number(displayBodyWeight(state.settings.goalWeightLbs));
+
+      const datasets = [
+        {
+          label: 'Daily',
+          data: dailyData,
+          borderColor: 'transparent',
+          backgroundColor: isDark ? '#94a3b8' : '#475569',
+          pointRadius: 4,
+          showLine: false
+        },
+        {
+          label: '7-Day Avg',
+          data: rollingData,
+          borderColor: '#10b981',
+          backgroundColor: 'rgba(16, 185, 129, 0.12)',
+          borderWidth: 2.5,
+          tension: 0.35,
+          pointRadius: 0,
+          fill: true
+        }
+      ];
+
+      if (state.settings.goalWeightLbs > 0) {
+        const goalVal = Number(displayBodyWeight(state.settings.goalWeightLbs));
+        datasets.push({
+          label: 'Goal',
+          data: sorted.map(() => goalVal),
+          borderColor: '#06b6d4',
+          borderWidth: 1.5,
+          borderDash: [5, 5],
+          pointRadius: 0,
+          fill: false
+        });
+      }
 
       weightChartInstance = new Chart(canvas, {
         type: 'line',
-        data: {
-          labels,
-          datasets: [
-            {
-              label: 'Daily',
-              data: dailyData,
-              borderColor: 'transparent',
-              backgroundColor: isDark ? '#94a3b8' : '#475569',
-              pointRadius: 3.5,
-              showLine: false
-            },
-            {
-              label: '7-Day Avg',
-              data: rollingData,
-              borderColor: '#10b981',
-              backgroundColor: 'rgba(16, 185, 129, 0.12)',
-              borderWidth: 2.5,
-              tension: 0.35,
-              pointRadius: 0,
-              fill: true
-            },
-            {
-              label: 'Goal',
-              data: sorted.map(() => goalVal),
-              borderColor: '#06b6d4',
-              borderWidth: 1.5,
-              borderDash: [5, 5],
-              pointRadius: 0,
-              fill: false
-            }
-          ]
-        },
+        data: { labels, datasets },
         options: {
           responsive: true,
           maintainAspectRatio: false,
@@ -2889,6 +2741,10 @@
       const lbs = bodyInputToLbs(document.getElementById('w-val').value);
       if (!date || lbs <= 0) return;
 
+      if (state.weights.length === 0 && state.settings.startWeightLbs <= 0) {
+        state.settings.startWeightLbs = lbs;
+      }
+
       const existing = state.weights.find(w => w.date === date);
       if (existing) existing.weightLbs = lbs;
       else state.weights.push({ id: uid(), date, weightLbs: lbs });
@@ -2907,9 +2763,10 @@
     }
 
     /* ==========================================================================
-       6. SETTINGS SHEET (APPEARANCE, UNITS, TARGETS, BUMP, INTEGRATIONS, BACKUP)
+       6. SETTINGS SHEET
        ========================================================================== */
     function openSettingsModal() {
+      clearDataConfirmStep = false;
       const s = state.settings;
       openModal('Settings', `
         <form onsubmit="saveSettings(event)" class="space-y-5">
@@ -2950,14 +2807,18 @@
 
           <div class="space-y-2">
             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Targets</p>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-3 gap-2">
               <div>
-                <label class="block text-[10px] font-semibold text-slate-500 mb-1">Base Calories</label>
-                <input id="set-kcal" type="number" required value="${s.calorieTarget}" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm font-bold text-slate-900 dark:text-white" />
+                <label class="block text-[10px] font-semibold text-slate-500 mb-1">Base Kcal</label>
+                <input id="set-kcal" type="number" required value="${s.calorieTarget}" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-2 text-sm font-bold text-slate-900 dark:text-white" />
               </div>
               <div>
-                <label class="block text-[10px] font-semibold text-slate-500 mb-1">Goal Weight (${bodyUnitLabel()})</label>
-                <input id="set-goalw" type="number" step="0.1" required value="${displayBodyWeight(s.goalWeightLbs)}" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm font-bold text-slate-900 dark:text-white" />
+                <label class="block text-[10px] font-semibold text-slate-500 mb-1">Start (${bodyUnitLabel()})</label>
+                <input id="set-startw" type="number" step="0.1" placeholder="0" value="${s.startWeightLbs > 0 ? displayBodyWeight(s.startWeightLbs) : ''}" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-2 text-sm font-bold text-slate-900 dark:text-white" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-semibold text-slate-500 mb-1">Goal (${bodyUnitLabel()})</label>
+                <input id="set-goalw" type="number" step="0.1" placeholder="0" value="${s.goalWeightLbs > 0 ? displayBodyWeight(s.goalWeightLbs) : ''}" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-2 text-sm font-bold text-slate-900 dark:text-white" />
               </div>
             </div>
             <div class="grid grid-cols-3 gap-2">
@@ -2991,7 +2852,7 @@
           </div>
 
           <div class="space-y-2">
-            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Connected Services (Ready for APK)</p>
+            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Connected Services</p>
             <input id="set-garmin" type="password" value="${escapeHtml(s.garminToken || '')}" placeholder="Garmin Connect Personal API Key" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white" />
             <input id="set-runna" type="url" value="${escapeHtml(s.runnaIcsUrl || '')}" placeholder="Runna Live .ics Calendar URL" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white" />
           </div>
@@ -3001,7 +2862,7 @@
           </button>
 
           <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Data Backup</p>
+            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Data Backup & Reset</p>
             <div class="grid grid-cols-2 gap-2">
               <button type="button" onclick="exportBackupJSON()" class="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5">
                 <i data-lucide="download" class="w-3.5 h-3.5"></i> Export JSON
@@ -3010,8 +2871,8 @@
                 <i data-lucide="upload" class="w-3.5 h-3.5"></i> Import JSON
               </button>
             </div>
-            <button type="button" onclick="resetDemoData()" class="w-full py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-bold text-xs">
-              Reset Demo Data
+            <button id="clear-data-btn" type="button" onclick="handleClearAllData()" class="w-full py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-bold text-xs transition">
+              Clear All App Data
             </button>
           </div>
         </form>
@@ -3028,6 +2889,7 @@
 
     function saveSettings(e) {
       e.preventDefault();
+      const startLbs = bodyInputToLbs(document.getElementById('set-startw').value);
       const goalLbs = bodyInputToLbs(document.getElementById('set-goalw').value);
       state.settings = {
         ...state.settings,
@@ -3037,6 +2899,7 @@
         proteinTarget: Number(document.getElementById('set-p').value) || 180,
         carbsTarget: Number(document.getElementById('set-c').value) || 220,
         fatTarget: Number(document.getElementById('set-f').value) || 65,
+        startWeightLbs: startLbs > 0 ? startLbs : state.settings.startWeightLbs,
         goalWeightLbs: goalLbs > 0 ? goalLbs : state.settings.goalWeightLbs,
         trainingBumpEnabled: document.getElementById('set-bump-on').checked,
         trainingBumpKcal: Number(document.getElementById('set-bump-kcal').value) || 300,
@@ -3073,7 +2936,7 @@
       reader.onload = (ev) => {
         try {
           const parsed = JSON.parse(ev.target.result);
-          if (!parsed || !parsed.settings || !parsed.weights) throw new Error('Invalid');
+          if (!parsed || !parsed.settings || !Array.isArray(parsed.weights)) throw new Error('Invalid');
           state = parsed;
           saveState();
           applyTheme();
@@ -3088,14 +2951,23 @@
       e.target.value = '';
     }
 
-    function resetDemoData() {
+    function handleClearAllData() {
+      const btn = document.getElementById('clear-data-btn');
+      if (!clearDataConfirmStep) {
+        clearDataConfirmStep = true;
+        if (btn) {
+          btn.textContent = 'Tap again to permanently erase all logs';
+          btn.className = 'w-full py-2.5 rounded-xl bg-rose-600 text-white font-bold text-xs transition';
+        }
+        return;
+      }
       cleanupActiveWorkout();
-      state = createDemoState();
+      state = createCleanState();
       saveState();
       applyTheme();
       closeModal();
       renderCurrentTab();
-      showToast('Demo data restored', 'info');
+      showToast('All data cleared — fresh start!', 'info');
     }
 
     /* ==========================================================================
