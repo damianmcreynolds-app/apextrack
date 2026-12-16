@@ -28,7 +28,7 @@ jobs:
             version: "2.${GITHUB_RUN_NUMBER}",
             buildNumber: ${GITHUB_RUN_NUMBER},
             repo: "${GITHUB_REPOSITORY}",
-            nativeVersion: 2
+            nativeVersion: 3
           };
           EOF
 
@@ -61,7 +61,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Capacitor, Health Connect & OTA Updater plugins
+      - name: Install Capacitor, Health Connect, Barcode Scanner & OTA Updater plugins
         run: |
           if [ -f package.json ]; then npm install; fi
           CAP_VER=$(node -e "const p=require('./package.json'); const v=(p.dependencies&&p.dependencies['@capacitor/core'])||(p.devDependencies&&p.devDependencies['@capacitor/core'])||''; const m=v.match(/\d+/); console.log(m?m[0]:'');" 2>/dev/null || true)
@@ -71,9 +71,10 @@ jobs:
               "@capacitor/local-notifications@^${CAP_VER}.0.0" \
               "@capgo/capacitor-health@^${CAP_VER}.0.0" \
               "@capgo/capacitor-updater@^${CAP_VER}.0.0" \
-              --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health @capgo/capacitor-updater --legacy-peer-deps
+              "@capacitor-mlkit/barcode-scanning@^${CAP_VER}.0.0" \
+              --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health @capgo/capacitor-updater @capacitor-mlkit/barcode-scanning --legacy-peer-deps
           else
-            npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health @capgo/capacitor-updater --legacy-peer-deps
+            npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health @capgo/capacitor-updater @capacitor-mlkit/barcode-scanning --legacy-peer-deps
           fi
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
@@ -99,7 +100,7 @@ jobs:
             }
           '
 
-      - name: Configure Android Min SDK 26 & Health Connect permissions
+      - name: Configure Android Min SDK 26, Health Connect & Barcode Scanner permissions
         run: |
           if [ -f android/variables.gradle ]; then
             node -e '
@@ -115,6 +116,7 @@ jobs:
               const p = "android/app/src/main/AndroidManifest.xml";
               let xml = fs.readFileSync(p, "utf8");
               const perms = [
+                "android.permission.CAMERA",
                 "android.permission.health.READ_WEIGHT",
                 "android.permission.health.READ_BODY_FAT",
                 "android.permission.health.READ_HEALTH_DATA_HISTORY"
@@ -125,8 +127,11 @@ jobs:
                 .join("\n");
               if (toAdd) {
                 xml = xml.replace("<application", `${toAdd}\n\n    <application`);
-                fs.writeFileSync(p, xml);
               }
+              if (!xml.includes("com.google.mlkit.vision.DEPENDENCIES")) {
+                xml = xml.replace("</application>", `        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />\n    </application>`);
+              }
+              fs.writeFileSync(p, xml);
             '
           fi
 
@@ -181,7 +186,7 @@ jobs:
           fi
           echo "VERIFIED: APK is signed with your persistent keystore!"
 
-      - name: Publish GitHub Release (Instant OTA bundle + APK)
+      - name: Publish Zero-Redirect Instant OTA Bundle & GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -194,13 +199,27 @@ jobs:
           {
             "version": "2.${GITHUB_RUN_NUMBER}",
             "buildNumber": ${GITHUB_RUN_NUMBER},
-            "nativeVersion": 2,
+            "nativeVersion": 3,
             "tag": "${TAG}",
             "otaFile": "www-bundle.zip",
+            "otaUrl": "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ota-bundles/www-bundle.zip?v=${GITHUB_RUN_NUMBER}",
             "apkFile": "${APK_NAME}",
             "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
           EOF
+
+          # Push zero-redirect OTA files to an orphan branch (never triggers main builds)
+          rm -rf /tmp/ota-stage
+          mkdir -p /tmp/ota-stage
+          cp www-bundle.zip update-manifest.json /tmp/ota-stage/
+          cd /tmp/ota-stage
+          git init -b ota-bundles
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add www-bundle.zip update-manifest.json
+          git commit -m "OTA bundle ${TAG}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ota-bundles
+          cd "${GITHUB_WORKSPACE}"
 
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" \
@@ -208,7 +227,7 @@ jobs:
             "$APK_NAME" \
             update-manifest.json \
             --title "ApexTrack ${TAG}" \
-            --notes "Automated build ${TAG} (Instant OTA web bundle + signed Android APK)" \
+            --notes "Automated build ${TAG} (Zero-redirect Instant OTA + Camera Barcode Scanner + signed Android APK)" \
             --latest
 
       - name: Upload APK Artifact
