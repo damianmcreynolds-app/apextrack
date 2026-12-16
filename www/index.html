@@ -10,6 +10,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
+  <!-- Build Metadata (auto-generated in APK & OTA bundles by GitHub Actions) -->
+  <script src="./app-meta.js"></script>
+
   <!-- Offline-First Vendor Assets (bundled in APK www/vendor/, with automatic CDN fallback for browser preview) -->
   <script src="./vendor/tailwind.js"></script>
   <script>
@@ -202,10 +205,11 @@
 
   <script>
     /* ==========================================================================
-       APEXTRACK v2.2 — HEALTH CONNECT (WEIGHT + BODY FAT) & POLISH
+       APEXTRACK v2.3 — RUNNA + GARMIN + HEALTH CONNECT + HYBRID OTA UPDATER
        ========================================================================== */
     const STORAGE_KEY = 'apextrack_clean_v1';
     const LBS_PER_KG = 2.20462;
+    const GARMIN_API_BASE = 'https://personal.connectapi.garmin.com';
 
     // Date Helpers (Local YYYY-MM-DD)
     function formatDateISO(date) {
@@ -248,6 +252,10 @@
         month: 'short',
         year: 'numeric'
       });
+    }
+
+    function formatSyncTimestamp() {
+      return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     }
 
     function uid() {
@@ -394,7 +402,7 @@
     }
 
     /* ==========================================================================
-       CLEAN INITIAL STATE (ZERO FAKE DATA)
+       CLEAN INITIAL STATE & STORAGE
        ========================================================================== */
     function createCleanState() {
       return {
@@ -411,7 +419,9 @@
           trainingBumpEnabled: true,
           trainingBumpKcal: 300,
           garminToken: '',
-          runnaIcsUrl: ''
+          runnaIcsUrl: '',
+          githubRepo: '',
+          githubToken: ''
         },
         weeklyPlan: {},
         schedulerNote: 'Add your Runna .ics URL in Settings or tap Auto-Plan Lifts to build your week.',
@@ -477,6 +487,7 @@
         runnaLastSync: 'Not synced yet',
         healthConnectLastSync: 'Not synced yet',
         lastAutoSyncAt: 0,
+        lastUpdateCheckAt: 0,
         garminAuth: { token: '', expiresAt: 0 },
         syncDiagnostics: {
           runna: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
@@ -486,7 +497,6 @@
       };
     }
 
-    let state = loadState();
     function loadState() {
       try {
         if (localStorage.getItem('apextrack_v3')) {
@@ -500,61 +510,75 @@
             if (!parsed.runnaLastSync) parsed.runnaLastSync = 'Not synced yet';
             if (!parsed.healthConnectLastSync) parsed.healthConnectLastSync = 'Not synced yet';
             if (!parsed.lastAutoSyncAt) parsed.lastAutoSyncAt = 0;
+            if (!parsed.lastUpdateCheckAt) parsed.lastUpdateCheckAt = 0;
+            if (typeof parsed.settings.githubRepo !== 'string') parsed.settings.githubRepo = '';
+            if (typeof parsed.settings.githubToken !== 'string') parsed.settings.githubToken = '';
             if (!parsed.syncDiagnostics) {
               parsed.syncDiagnostics = {
                 runna: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
                 garmin: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
                 healthConnect: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' }
               };
-            } else if (!parsed.syncDiagnostics.healthConnect) {
+            }
+            if (!parsed.syncDiagnostics.healthConnect) {
               parsed.syncDiagnostics.healthConnect = { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' };
             }
+            if (!Array.isArray(parsed.customMeals)) parsed.customMeals = [];
+            if (!Array.isArray(parsed.workoutHistory)) parsed.workoutHistory = [];
+            if (!Array.isArray(parsed.runs)) parsed.runs = [];
+            if (!parsed.weeklyPlan) parsed.weeklyPlan = {};
+            if (!parsed.foodLogs) parsed.foodLogs = {};
             return parsed;
           }
         }
       } catch (e) {
-        console.warn('Could not load state, creating clean state:', e);
+        console.warn('Resetting unreadable local state:', e);
       }
-      const clean = createCleanState();
-      saveState(clean);
-      return clean;
+      return createCleanState();
     }
 
-    function saveState(newState = state) {
+    function saveState() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(newState));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       } catch (e) {
-        console.warn('localStorage save error:', e);
+        console.error('Failed to save state:', e);
       }
     }
 
-    function applyTheme() {
-      const root = document.documentElement;
-      if (state.settings.theme === 'dark') root.classList.add('dark');
-      else root.classList.remove('dark');
-    }
-
-    // UI Transient State
+    let state = loadState();
     let currentTab = 'home';
     let selectedPlanDayISO = getTodayISO();
-    let modalTargetMeal = 'Breakfast';
-    let pendingFoodItem = null;
-    let foodModalTab = 'search';
-    let foodSearchResults = [];
-    let foodSearchLoading = false;
-    let foodSearchQuery = '';
     let activeWorkout = null;
     let workoutInterval = null;
     let restInterval = null;
     let weightChartInstance = null;
     let weightChartMode = 'weight';
+    let modalTargetMeal = 'Breakfast';
+    let foodModalTab = 'search';
+    let foodSearchQuery = '';
+    let foodSearchResults = [];
+    let foodSearchLoading = false;
+    let pendingFoodItem = null;
     let mealBuilderDraft = null;
     let clearDataConfirmStep = false;
     let syncInProgress = false;
+    let availableUpdate = null;
+    let updateBannerDismissed = false;
+    let updateStatusText = '';
+    let updateBusy = false;
 
     /* ==========================================================================
-       CORE UI HELPERS (TOASTS, MODALS, NAVIGATION, CALCULATIONS)
+       CORE UI HELPERS (TOASTS, MODALS, NAVIGATION, NATIVE HANDLERS, STATS)
        ========================================================================== */
+    function applyTheme() {
+      const root = document.documentElement;
+      if (state.settings.theme === 'light') {
+        root.classList.remove('dark');
+      } else {
+        root.classList.add('dark');
+      }
+    }
+
     function refreshIcons() {
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
         window.lucide.createIcons();
@@ -564,51 +588,56 @@
     function showToast(message, type = 'success') {
       const container = document.getElementById('toast-container');
       if (!container) return;
-      const colors = {
-        success: 'bg-emerald-500 text-slate-950',
-        info: 'bg-cyan-500 text-slate-950',
-        warn: 'bg-amber-500 text-slate-950',
-        error: 'bg-rose-500 text-white'
+      const styles = {
+        success: 'bg-emerald-500 text-slate-950 border-emerald-400',
+        info: 'bg-cyan-500 text-slate-950 border-cyan-400',
+        warn: 'bg-amber-500 text-slate-950 border-amber-400',
+        error: 'bg-rose-500 text-white border-rose-400'
       };
       const el = document.createElement('div');
-      el.className = `pointer-events-auto px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold text-center transition-all duration-300 ${colors[type] || colors.success}`;
+      el.className = `pointer-events-auto px-4 py-2.5 rounded-2xl border shadow-xl text-xs font-bold text-center transition-all duration-200 ${styles[type] || styles.success}`;
       el.textContent = message;
       container.appendChild(el);
       setTimeout(() => {
         el.style.opacity = '0';
-        el.style.transform = 'translateY(-8px)';
-        setTimeout(() => el.remove(), 300);
-      }, 2600);
+        el.style.transform = 'translateY(-6px)';
+        setTimeout(() => el.remove(), 220);
+      }, 2800);
     }
 
-    function openModal(title, bodyHtml) {
+    function openModal(title, htmlContent) {
       document.getElementById('modal-title').textContent = title;
-      document.getElementById('modal-body').innerHTML = bodyHtml;
+      document.getElementById('modal-body').innerHTML = htmlContent;
       document.getElementById('modal-backdrop').classList.remove('hidden');
       refreshIcons();
     }
 
     function closeModal() {
       document.getElementById('modal-backdrop').classList.add('hidden');
+      clearDataConfirmStep = false;
     }
 
     function switchTab(tab) {
       currentTab = tab;
-      ['home', 'food', 'lift', 'runs', 'weight'].forEach(t => {
-        const el = document.getElementById(`view-${t}`);
-        if (el) el.classList.toggle('hidden', t !== tab);
+      const tabs = ['home', 'food', 'lift', 'runs', 'weight'];
+      tabs.forEach(t => {
+        const view = document.getElementById(`view-${t}`);
+        if (view) view.classList.toggle('hidden', t !== tab);
       });
+
       document.querySelectorAll('.nav-btn').forEach(btn => {
-        const active = btn.dataset.tab === tab;
+        const isActive = btn.dataset.tab === tab;
         btn.className = `nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl transition active:scale-95 ${
-          active
+          isActive
             ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
-            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
         }`;
       });
+
       renderCurrentTab();
-      const mc = document.getElementById('main-content');
-      if (mc) mc.scrollTop = 0;
+      refreshIcons();
+      const mainEl = document.getElementById('main-content');
+      if (mainEl) mainEl.scrollTop = 0;
     }
 
     function renderCurrentTab() {
@@ -617,54 +646,83 @@
       else if (currentTab === 'lift') renderLift();
       else if (currentTab === 'runs') renderRuns();
       else if (currentTab === 'weight') renderWeight();
-      refreshIcons();
+    }
+
+    function setupNativeHandlers() {
+      // Android Back Button & App Resume via Capacitor App Plugin
+      try {
+        const CapApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+        if (CapApp && typeof CapApp.addListener === 'function') {
+          CapApp.addListener('backButton', () => {
+            const modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
+            if (modalOpen) {
+              closeModal();
+            } else if (currentTab !== 'home') {
+              switchTab('home');
+            } else if (typeof CapApp.exitApp === 'function') {
+              CapApp.exitApp();
+            }
+          });
+
+          CapApp.addListener('appStateChange', ({ isActive }) => {
+            if (isActive) {
+              if (activeWorkout && activeWorkout.restEndTime) {
+                syncRestTimerFromClock();
+              }
+              autoSyncIfNeeded();
+              checkForAppUpdate(true);
+            }
+          });
+        }
+      } catch (e) { /* Browser fallback */ }
+
+      // Keep rest timer accurate after screen wake / tab switch
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && activeWorkout && activeWorkout.restEndTime) {
+          syncRestTimerFromClock();
+        }
+      });
     }
 
     function getFoodTotalsForDate(dateISO) {
       const logs = state.foodLogs[dateISO] || [];
-      return logs.reduce(
-        (acc, item) => {
-          acc.kcal += Number(item.kcal) || 0;
-          acc.p += Number(item.p) || 0;
-          acc.c += Number(item.c) || 0;
-          acc.f += Number(item.f) || 0;
-          return acc;
-        },
-        { kcal: 0, p: 0, c: 0, f: 0 }
-      );
+      return logs.reduce((acc, item) => {
+        acc.kcal += Number(item.kcal) || 0;
+        acc.p += Number(item.p) || 0;
+        acc.c += Number(item.c) || 0;
+        acc.f += Number(item.f) || 0;
+        return acc;
+      }, { kcal: 0, p: 0, c: 0, f: 0 });
     }
 
     function getTodayEffectiveCalories() {
       const base = Number(state.settings.calorieTarget) || 2200;
-      const today = getTodayISO();
-      const acts = state.weeklyPlan[today] || [];
-      const hasHardRun = acts.some(
+      const todayActs = state.weeklyPlan[getTodayISO()] || [];
+      const hasHardRun = todayActs.some(
         a => a.type === 'run' && ['Tempo', 'Intervals', 'Long Run', 'Race'].includes(a.runCategory)
       );
-      const isBumpDay = Boolean(state.settings.trainingBumpEnabled && hasHardRun);
-      const bump = isBumpDay ? (Number(state.settings.trainingBumpKcal) || 300) : 0;
-      return { base, bump, total: base + bump, isBumpDay };
+      const bump = (state.settings.trainingBumpEnabled && hasHardRun)
+        ? (Number(state.settings.trainingBumpKcal) || 300)
+        : 0;
+      return { base, bump, isBumpDay: bump > 0, total: base + bump };
     }
 
     function getCustomMealTotals(meal) {
-      const total = (meal.ingredients || []).reduce(
-        (acc, i) => {
-          acc.kcal += Number(i.kcal) || 0;
-          acc.p += Number(i.p) || 0;
-          acc.c += Number(i.c) || 0;
-          acc.f += Number(i.f) || 0;
-          return acc;
-        },
-        { kcal: 0, p: 0, c: 0, f: 0 }
-      );
-      const srv = Math.max(1, Number(meal.servings) || 1);
+      const total = (meal.ingredients || []).reduce((acc, ing) => {
+        acc.kcal += Number(ing.kcal) || 0;
+        acc.p += Number(ing.p) || 0;
+        acc.c += Number(ing.c) || 0;
+        acc.f += Number(ing.f) || 0;
+        return acc;
+      }, { kcal: 0, p: 0, c: 0, f: 0 });
+      const serv = Math.max(1, Number(meal.servings) || 1);
       return {
         total,
         perServing: {
-          kcal: total.kcal / srv,
-          p: total.p / srv,
-          c: total.c / srv,
-          f: total.f / srv
+          kcal: total.kcal / serv,
+          p: total.p / serv,
+          c: total.c / serv,
+          f: total.f / serv
         }
       };
     }
@@ -674,33 +732,37 @@
       const withWeight = sorted.filter(w => Number(w.weightLbs) > 0);
       const withBf = sorted.filter(w => w.bodyFatPct !== null && w.bodyFatPct !== undefined && Number(w.bodyFatPct) > 0);
 
-      if (!withWeight.length) {
+      if (withWeight.length === 0) {
         return {
           hasData: false,
           sorted,
-          withWeight: [],
+          withWeight,
           withBf,
           latest: 0,
           latestBf: withBf.length ? Number(withBf[withBf.length - 1].bodyFatPct) : null,
           avg7: 0,
           totalLost: 0,
           weeklyChange: 0,
-          goalLbs: state.settings.goalWeightLbs || 0
+          goalLbs: Number(state.settings.goalWeightLbs) || 0
         };
       }
-      const latest = withWeight[withWeight.length - 1].weightLbs;
+
+      const latest = Number(withWeight[withWeight.length - 1].weightLbs);
       const latestBf = withBf.length ? Number(withBf[withBf.length - 1].bodyFatPct) : null;
-      const last7 = withWeight.slice(-7);
-      const avg7 = last7.reduce((s, w) => s + w.weightLbs, 0) / last7.length;
-      const startLbs = state.settings.startWeightLbs > 0 ? state.settings.startWeightLbs : withWeight[0].weightLbs;
+      const recent7 = withWeight.slice(-7);
+      const avg7 = recent7.reduce((s, x) => s + Number(x.weightLbs), 0) / recent7.length;
+      const startLbs = Number(state.settings.startWeightLbs) > 0
+        ? Number(state.settings.startWeightLbs)
+        : Number(withWeight[0].weightLbs);
       const totalLost = startLbs - latest;
 
       let weeklyChange = 0;
       if (withWeight.length >= 2) {
-        const firstDt = new Date(withWeight[0].date);
-        const lastDt = new Date(withWeight[withWeight.length - 1].date);
-        const days = Math.max(1, (lastDt - firstDt) / (1000 * 60 * 60 * 24));
-        weeklyChange = ((latest - withWeight[0].weightLbs) / days) * 7;
+        const firstDate = new Date(withWeight[0].date + 'T00:00:00');
+        const lastDate = new Date(withWeight[withWeight.length - 1].date + 'T00:00:00');
+        const days = Math.max(1, (lastDate - firstDate) / (1000 * 60 * 60 * 24));
+        const weeks = Math.max(1, days / 7);
+        weeklyChange = (latest - Number(withWeight[0].weightLbs)) / weeks;
       }
 
       return {
@@ -713,48 +775,367 @@
         avg7,
         totalLost,
         weeklyChange,
-        goalLbs: state.settings.goalWeightLbs || 0
+        goalLbs: Number(state.settings.goalWeightLbs) || 0
       };
     }
 
     /* ==========================================================================
-       NATIVE CAPACITOR HTTP, HEALTH CONNECT & LIVE SYNC (RUNNA + GARMIN)
+       NATIVE HTTP HELPER & LIVE SYNC SERVICES (RUNNA, GARMIN, HEALTH CONNECT)
        ========================================================================== */
-    async function nativeHttpRequest({ method = 'GET', url, headers = {} }) {
-      const capHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
-      if (capHttp) {
-        const fn = method.toUpperCase() === 'POST' ? capHttp.post.bind(capHttp) : capHttp.get.bind(capHttp);
-        const res = await fn({ url, headers });
-        return {
-          status: res.status,
-          ok: res.status >= 200 && res.status < 300,
-          data: res.data
-        };
+    async function nativeHttpRequest({ method = 'GET', url, headers = {}, data = null }) {
+      try {
+        const CapHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+        if (CapHttp && typeof CapHttp.request === 'function') {
+          const opts = { method, url, headers };
+          if (data !== null && data !== undefined) opts.data = data;
+          const res = await CapHttp.request(opts);
+          return {
+            ok: res.status >= 200 && res.status < 300,
+            status: res.status,
+            data: res.data
+          };
+        }
+      } catch (e) {
+        console.warn('CapacitorHttp failed, falling back to fetch:', e);
       }
-      const res = await fetch(url, { method, headers });
-      const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json') ? await res.json().catch(() => null) : await res.text();
-      return { status: res.status, ok: res.ok, data };
+
+      const fetchOpts = { method, headers };
+      if (data !== null && data !== undefined && method !== 'GET') {
+        fetchOpts.body = typeof data === 'string' ? data : JSON.stringify(data);
+      }
+      const response = await fetch(url, fetchOpts);
+      const text = await response.text();
+      let parsed = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch (e) { /* Keep raw text (e.g. .ics calendar) */ }
+      return {
+        ok: response.ok,
+        status: response.status,
+        data: parsed
+      };
     }
 
-    function formatSyncTimestamp() {
-      return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    // --- RUNNA .ICS CALENDAR SYNC ---
+    function unfoldIcs(icsText) {
+      return String(icsText || '').replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
     }
 
+    function parseIcsDateToISO(rawVal) {
+      const m = String(rawVal || '').match(/(\d{4})(\d{2})(\d{2})/);
+      if (!m) return '';
+      return `${m[1]}-${m[2]}-${m[3]}`;
+    }
+
+    function classifyRunTitle(title) {
+      const lower = String(title || '').toLowerCase();
+      if (lower.includes('race') || lower.includes('marathon') || lower.includes('parkrun') || lower.includes('time trial')) return 'Race';
+      if (lower.includes('long')) return 'Long Run';
+      if (lower.includes('interval') || lower.includes('track') || lower.includes('speed') || lower.includes('hill') || lower.includes('repeat')) return 'Intervals';
+      if (lower.includes('tempo') || lower.includes('threshold') || lower.includes('progression') || lower.includes('rolling')) return 'Tempo';
+      return 'Easy';
+    }
+
+    async function syncRunnaCalendar(silent = false) {
+      const url = (state.settings.runnaIcsUrl || '').trim();
+      if (!url) {
+        state.syncDiagnostics.runna = { status: 'idle', message: 'Add Runna .ics URL in Settings', count: 0, lastSync: '' };
+        if (!silent) showToast('Add your Runna .ics URL in Settings first', 'warn');
+        return false;
+      }
+
+      try {
+        const res = await nativeHttpRequest({ method: 'GET', url });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+        if (!text.includes('BEGIN:VEVENT')) {
+          throw new Error('URL did not return a valid .ics calendar');
+        }
+
+        const unfolded = unfoldIcs(text);
+        const eventBlocks = unfolded.split('BEGIN:VEVENT').slice(1);
+        const minDate = addDaysISO(getMondayOfCurrentWeekISO(), -7);
+        const maxDate = addDaysISO(getMondayOfCurrentWeekISO(), 28);
+
+        // Preserve completion status of existing Runna items
+        const prevCompletedKeys = new Set();
+        Object.keys(state.weeklyPlan).forEach(dISO => {
+          (state.weeklyPlan[dISO] || []).forEach(a => {
+            if (a.source === 'runna' && a.completed) {
+              prevCompletedKeys.add(`${dISO}|${a.title}`);
+            }
+          });
+          // Clear previous Runna runs before re-importing cleanly
+          state.weeklyPlan[dISO] = (state.weeklyPlan[dISO] || []).filter(a => a.source !== 'runna');
+        });
+
+        let imported = 0;
+        eventBlocks.forEach(block => {
+          const dtMatch = block.match(/DTSTART[^:]*:([^\r\n]+)/);
+          const sumMatch = block.match(/SUMMARY[^:]*:([^\r\n]+)/);
+          if (!dtMatch || !sumMatch) return;
+
+          const dateISO = parseIcsDateToISO(dtMatch[1]);
+          if (!dateISO || dateISO < minDate || dateISO > maxDate) return;
+
+          const cleanTitle = sumMatch[1]
+            .replace(/\\,/g, ',')
+            .replace(/\\n/g, ' ')
+            .replace(/\\;/g, ';')
+            .replace(/^🏃‍♂️?\s*/, '')
+            .trim();
+
+          if (!cleanTitle) return;
+          const lower = cleanTitle.toLowerCase();
+          if (lower.includes('strength') || lower.includes('pilates') || lower.includes('mobility') || lower.includes('rest day')) {
+            return;
+          }
+
+          if (!state.weeklyPlan[dateISO]) state.weeklyPlan[dateISO] = [];
+          const alreadyDone = prevCompletedKeys.has(`${dateISO}|${cleanTitle}`) ||
+            state.runs.some(r => r.date === dateISO);
+
+          state.weeklyPlan[dateISO].push({
+            id: uid(),
+            type: 'run',
+            source: 'runna',
+            runCategory: classifyRunTitle(cleanTitle),
+            title: cleanTitle,
+            completed: alreadyDone
+          });
+          imported++;
+        });
+
+        const ts = formatSyncTimestamp();
+        state.runnaLastSync = `Synced ${ts}`;
+        state.schedulerNote = 'Lifts placed from today onwards around your Runna schedule.';
+        state.syncDiagnostics.runna = {
+          status: 'ok',
+          message: `${imported} run(s) imported`,
+          count: imported,
+          lastSync: ts
+        };
+        saveState();
+        if (currentTab === 'home' || currentTab === 'runs') {
+          renderCurrentTab();
+          refreshIcons();
+        }
+        if (!silent) showToast(`Runna synced (${imported} runs)`);
+        return true;
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'Runna sync failed';
+        state.syncDiagnostics.runna = { status: 'error', message: msg, count: 0, lastSync: formatSyncTimestamp() };
+        saveState();
+        if (!silent) showToast(`Runna sync failed: ${msg}`, 'error');
+        return false;
+      }
+    }
+
+    // --- GARMIN CONNECT PERSONAL API SYNC ---
+    function decodeJwtExpMs(jwt) {
+      try {
+        const parts = String(jwt || '').split('.');
+        if (parts.length < 2) return 0;
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const payload = JSON.parse(atob(b64));
+        return payload && payload.exp ? Number(payload.exp) * 1000 : 0;
+      } catch (e) {
+        return 0;
+      }
+    }
+
+    async function obtainGarminBearerToken(apiKey, forceRefresh = false) {
+      const now = Date.now();
+      if (!forceRefresh && state.garminAuth && state.garminAuth.token && state.garminAuth.expiresAt > now + 5 * 60 * 1000) {
+        return state.garminAuth.token;
+      }
+
+      const tokenUrl = `${GARMIN_API_BASE}/personalapitoken-service/personal-api/personal-api-key/token`;
+      const res = await nativeHttpRequest({
+        method: 'POST',
+        url: tokenUrl,
+        headers: {
+          'Authorization': `ApiKey ${apiKey}`,
+          'Accept': 'application/json'
+        }
+      });
+
+      if (!res.ok) {
+        throw new Error(`Garmin token exchange failed (HTTP ${res.status})`);
+      }
+
+      let token = '';
+      if (typeof res.data === 'string') {
+        token = res.data.replace(/^"|"$/g, '').trim();
+      } else if (res.data && typeof res.data === 'object') {
+        token = res.data.token || res.data.access_token || res.data.accessToken || res.data.jwt || '';
+      }
+
+      if (!token) throw new Error('Garmin did not return an access token');
+
+      const expMs = decodeJwtExpMs(token) || (now + 20 * 60 * 60 * 1000);
+      state.garminAuth = { token, expiresAt: expMs };
+      saveState();
+      return token;
+    }
+
+    async function syncGarminActivities(silent = false) {
+      const apiKey = (state.settings.garminToken || '').trim();
+      if (!apiKey) {
+        state.syncDiagnostics.garmin = { status: 'idle', message: 'Add Garmin Personal API Key in Settings', count: 0, lastSync: '' };
+        if (!silent) showToast('Add your Garmin Personal API Key in Settings first', 'warn');
+        return { ok: false, added: 0 };
+      }
+
+      try {
+        let bearer = await obtainGarminBearerToken(apiKey, false);
+        const listUrl = `${GARMIN_API_BASE}/activitylist-service/activities/search/activities?start=0&limit=25`;
+        let res = await nativeHttpRequest({
+          method: 'GET',
+          url: listUrl,
+          headers: {
+            'Authorization': `Bearer ${bearer}`,
+            'Accept': 'application/json'
+          }
+        });
+
+        // Retry once with fresh token if Garmin invalidated the cached JWT
+        if (res.status === 401) {
+          bearer = await obtainGarminBearerToken(apiKey, true);
+          res = await nativeHttpRequest({
+            method: 'GET',
+            url: listUrl,
+            headers: {
+              'Authorization': `Bearer ${bearer}`,
+              'Accept': 'application/json'
+            }
+          });
+        }
+
+        if (!res.ok) {
+          throw new Error(`Activities fetch failed (HTTP ${res.status})`);
+        }
+
+        const rawList = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+        const activities = Array.isArray(rawList)
+          ? rawList
+          : (rawList && Array.isArray(rawList.activities) ? rawList.activities : []);
+
+        let added = 0;
+        activities.forEach(act => {
+          const typeKey = String(
+            (act.activityType && act.activityType.typeKey) || act.activityType || ''
+          ).toLowerCase();
+          if (!typeKey.includes('run') && !typeKey.includes('treadmill') && !typeKey.includes('track')) {
+            return;
+          }
+
+          const gId = String(act.activityId || '');
+          const startStr = String(act.startTimeLocal || act.startTimeGMT || '');
+          const dateISO = startStr.slice(0, 10);
+          if (!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return;
+
+          const distKm = Number(((Number(act.distance) || 0) / 1000).toFixed(2));
+          const durSec = Math.round(Number(act.duration || act.movingDuration || 0));
+          if (distKm <= 0 || durSec <= 0) return;
+
+          const exists = state.runs.some(r =>
+            (gId && r.garminId === gId) ||
+            (r.date === dateISO && Math.abs(Number(r.distanceKm) - distKm) < 0.08)
+          );
+
+          // Mark matching planned run complete
+          if (state.weeklyPlan[dateISO]) {
+            const matchPlan = state.weeklyPlan[dateISO].find(a => a.type === 'run' && !a.completed);
+            if (matchPlan) matchPlan.completed = true;
+          }
+
+          if (exists) return;
+
+          const title = act.activityName || `${distKm.toFixed(1)}km Garmin Run`;
+          const runType = classifyRunTitle(title);
+          const avgHr = Math.round(Number(act.averageHR) || 0);
+          const maxHr = Math.round(Number(act.maxHR) || 0);
+
+          let hrZones = null;
+          const zTimes = [
+            Number(act.hrTimeInZone_1) || 0,
+            Number(act.hrTimeInZone_2) || 0,
+            Number(act.hrTimeInZone_3) || 0,
+            Number(act.hrTimeInZone_4) || 0,
+            Number(act.hrTimeInZone_5) || 0
+          ];
+          const zTotal = zTimes.reduce((s, v) => s + v, 0);
+          if (zTotal > 0) {
+            hrZones = zTimes.map(v => Math.round((v / zTotal) * 100));
+          }
+
+          const kmCount = Math.max(1, Math.floor(distKm));
+          state.runs.push({
+            id: uid(),
+            garminId: gId,
+            title,
+            date: dateISO,
+            type: runType,
+            distanceKm: distKm,
+            durationSec: durSec,
+            avgHr,
+            maxHr,
+            elevationGainM: Math.round(Number(act.elevationGain) || 0),
+            avgCadence: Math.round(Number(act.averageRunningCadenceInStepsPerMinute) || 0),
+            calories: Math.round(Number(act.calories) || Math.round(distKm * 78)),
+            source: 'Garmin',
+            hrZones,
+            splits: buildSplits(kmCount, durSec / distKm, avgHr || 150, runType === 'Tempo' ? 'tempo' : 'steady'),
+            notes: ''
+          });
+          added++;
+        });
+
+        state.runs.sort((a, b) => b.date.localeCompare(a.date));
+        const ts = formatSyncTimestamp();
+        state.garminLastSync = `Synced ${ts}`;
+        state.syncDiagnostics.garmin = {
+          status: 'ok',
+          message: added > 0 ? `+${added} new run(s)` : 'Up to date',
+          count: state.runs.length,
+          lastSync: ts
+        };
+        saveState();
+        if (currentTab === 'home' || currentTab === 'runs') {
+          renderCurrentTab();
+          refreshIcons();
+        }
+        if (!silent) showToast(added > 0 ? `Garmin synced: +${added} new run(s)` : 'Garmin is up to date');
+        return { ok: true, added };
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'Garmin sync failed';
+        state.syncDiagnostics.garmin = { status: 'error', message: msg, count: state.runs.length, lastSync: formatSyncTimestamp() };
+        saveState();
+        if (!silent) showToast(`Garmin sync failed: ${msg}`, 'error');
+        return { ok: false, added: 0 };
+      }
+    }
+
+    // --- ANDROID HEALTH CONNECT SYNC (RENPHO WEIGHT & BODY FAT %) ---
     function getHealthPlugin() {
       const plugins = window.Capacitor && window.Capacitor.Plugins;
       if (!plugins) return null;
-      return plugins.Health || plugins.CapgoHealth || plugins.CapacitorHealth || null;
+      return plugins.Health || plugins.CapacitorHealth || null;
     }
 
     async function openHealthConnectPermissions() {
       const Health = getHealthPlugin();
-      if (!Health || typeof Health.openHealthConnectSettings !== 'function') {
-        showToast('Health Connect is only available in the Android app', 'warn');
+      if (!Health) {
+        showToast('Health Connect is only available inside the Android app', 'warn');
         return;
       }
       try {
-        await Health.openHealthConnectSettings();
+        if (typeof Health.openHealthConnectSettings === 'function') {
+          await Health.openHealthConnectSettings();
+        } else if (typeof Health.requestAuthorization === 'function') {
+          await Health.requestAuthorization({ read: ['weight', 'bodyFat'], write: [] });
+        }
       } catch (e) {
         showToast('Could not open Health Connect settings', 'error');
       }
@@ -763,109 +1144,92 @@
     async function syncHealthConnect(silent = false) {
       const Health = getHealthPlugin();
       if (!Health) {
-        state.syncDiagnostics.healthConnect = {
-          status: 'idle',
-          message: 'Available in Android APK build.',
-          count: 0,
-          lastSync: formatSyncTimestamp()
-        };
-        saveState();
-        if (!silent) showToast('Health Connect sync works on Android device', 'warn');
-        return false;
+        state.syncDiagnostics.healthConnect = { status: 'idle', message: 'Android app required', count: 0, lastSync: '' };
+        if (!silent) showToast('Health Connect runs inside the Android APK', 'warn');
+        return { ok: false, added: 0 };
       }
 
       try {
         const avail = await Health.isAvailable();
         if (!avail || !avail.available) {
-          const reason = (avail && avail.reason) ? avail.reason : 'Health Connect not installed or unavailable';
-          state.syncDiagnostics.healthConnect = {
-            status: 'error',
-            message: reason,
-            count: 0,
-            lastSync: formatSyncTimestamp()
-          };
-          saveState();
-          if (!silent) showToast(`Health Connect unavailable: ${reason}`, 'error');
-          return false;
+          throw new Error((avail && avail.reason) || 'Health Connect unavailable on this device');
         }
 
-        const authCheck = await Health.checkAuthorization({ read: ['weight', 'bodyFat'] }).catch(() => ({ readAuthorized: [] }));
-        const alreadyAuth = Array.isArray(authCheck.readAuthorized) ? authCheck.readAuthorized : [];
-        const hasWeightAuth = alreadyAuth.includes('weight');
-        const hasBfAuth = alreadyAuth.includes('bodyFat');
+        const readScopes = ['weight', 'bodyFat'];
+        let authorized = false;
 
-        if (!hasWeightAuth || !hasBfAuth) {
-          if (silent) return false;
-          let authRes = null;
+        if (typeof Health.checkAuthorization === 'function') {
           try {
-            authRes = await Health.requestAuthorization({
-              read: ['weight', 'bodyFat'],
-              write: [],
-              requestHistoryAccess: true
-            });
-          } catch (historyErr) {
-            authRes = await Health.requestAuthorization({
-              read: ['weight', 'bodyFat'],
-              write: []
-            });
-          }
+            const status = await Health.checkAuthorization({ read: readScopes, write: [] });
+            const granted = (status && Array.isArray(status.readAuthorized)) ? status.readAuthorized : [];
+            authorized = granted.includes('weight');
+          } catch (e) { /* Fall through to request */ }
+        }
 
-          const granted = (authRes && Array.isArray(authRes.readAuthorized)) ? authRes.readAuthorized : [];
-          if (!granted.includes('weight') && !granted.includes('bodyFat')) {
-            state.syncDiagnostics.healthConnect = {
-              status: 'error',
-              message: 'Permission not granted for Weight or Body Fat.',
-              count: 0,
-              lastSync: formatSyncTimestamp()
-            };
-            saveState();
-            showToast('Grant Weight & Body Fat access in Health Connect', 'warn');
-            return false;
-          }
+        if (!authorized) {
+          if (silent) return { ok: false, added: 0 };
+          await Health.requestAuthorization({ read: readScopes, write: [] });
         }
 
         const endDate = new Date().toISOString();
-        const startDate = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
+        const startDate = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
 
-        const [weightRes, bfRes] = await Promise.all([
-          Health.readSamples({ dataType: 'weight', startDate, endDate, limit: 500 }).catch(() => ({ samples: [] })),
-          Health.readSamples({ dataType: 'bodyFat', startDate, endDate, limit: 500 }).catch(() => ({ samples: [] }))
-        ]);
-
+        const weightRes = await Health.readSamples({
+          dataType: 'weight',
+          startDate,
+          endDate,
+          limit: 120
+        });
         const weightSamples = (weightRes && Array.isArray(weightRes.samples)) ? weightRes.samples : [];
-        const bfSamples = (bfRes && Array.isArray(bfRes.samples)) ? bfRes.samples : [];
 
-        // Group by local YYYY-MM-DD, keeping the latest reading per day
-        const byDay = {};
+        let bfSamples = [];
+        try {
+          const bfRes = await Health.readSamples({
+            dataType: 'bodyFat',
+            startDate,
+            endDate,
+            limit: 120
+          });
+          bfSamples = (bfRes && Array.isArray(bfRes.samples)) ? bfRes.samples : [];
+        } catch (e) {
+          // Body fat permission is optional if user only granted weight
+        }
+
+        // Merge latest reading per local YYYY-MM-DD date
+        const byDate = {};
         weightSamples.forEach(s => {
-          const val = Number(s.value);
-          if (!val || isNaN(val) || val <= 0) return;
-          const ts = new Date(s.startDate || s.endDate || Date.now());
-          const dISO = formatDateISO(ts);
+          const dt = new Date(s.startDate || s.endDate);
+          if (isNaN(dt.getTime())) return;
+          const dateISO = formatDateISO(dt);
+          const rawVal = Number(s.value);
+          if (!rawVal || rawVal <= 0) return;
           const unit = String(s.unit || 'kilogram').toLowerCase();
-          const weightLbs = (unit.includes('pound') || unit === 'lb' || unit === 'lbs') ? val : val * LBS_PER_KG;
-          if (!byDay[dISO] || ts.getTime() >= (byDay[dISO].weightTs || 0)) {
-            byDay[dISO] = { ...(byDay[dISO] || {}), weightLbs, weightTs: ts.getTime() };
+          const lbs = (unit.includes('lb') || unit.includes('pound')) ? rawVal : rawVal * LBS_PER_KG;
+          const ts = dt.getTime();
+          if (!byDate[dateISO] || ts >= (byDate[dateISO].wTs || 0)) {
+            byDate[dateISO] = { ...(byDate[dateISO] || {}), weightLbs: lbs, wTs: ts };
           }
         });
 
         bfSamples.forEach(s => {
-          let val = Number(s.value);
-          if (!val || isNaN(val) || val <= 0) return;
-          if (val > 0 && val <= 1) val = val * 100;
-          const bfPct = Number(val.toFixed(1));
-          const ts = new Date(s.startDate || s.endDate || Date.now());
-          const dISO = formatDateISO(ts);
-          if (!byDay[dISO] || ts.getTime() >= (byDay[dISO].bfTs || 0)) {
-            byDay[dISO] = { ...(byDay[dISO] || {}), bodyFatPct: bfPct, bfTs: ts.getTime() };
+          const dt = new Date(s.startDate || s.endDate);
+          if (isNaN(dt.getTime())) return;
+          const dateISO = formatDateISO(dt);
+          let rawVal = Number(s.value);
+          if (!rawVal || rawVal <= 0) return;
+          if (rawVal <= 1) rawVal = rawVal * 100;
+          if (rawVal > 80) return;
+          const ts = dt.getTime();
+          if (!byDate[dateISO] || ts >= (byDate[dateISO].bfTs || 0)) {
+            byDate[dateISO] = { ...(byDate[dateISO] || {}), bodyFatPct: Number(rawVal.toFixed(1)), bfTs: ts };
           }
         });
 
-        let syncedCount = 0;
-        const dates = Object.keys(byDay).sort();
-        dates.forEach(dISO => {
-          const rec = byDay[dISO];
-          const existing = state.weights.find(w => w.date === dISO);
+        let addedOrUpdated = 0;
+        Object.keys(byDate).sort().forEach(dateISO => {
+          const rec = byDate[dateISO];
+          if (!rec.weightLbs && !rec.bodyFatPct) return;
+          const existing = state.weights.find(w => w.date === dateISO);
           if (existing) {
             let changed = false;
             if (rec.weightLbs && Math.abs((existing.weightLbs || 0) - rec.weightLbs) > 0.05) {
@@ -875,319 +1239,49 @@
             }
             if (rec.bodyFatPct && existing.bodyFatPct !== rec.bodyFatPct) {
               existing.bodyFatPct = rec.bodyFatPct;
-              existing.source = 'Health Connect';
               changed = true;
             }
-            if (changed) syncedCount++;
+            if (changed) addedOrUpdated++;
           } else if (rec.weightLbs) {
             state.weights.push({
               id: uid(),
-              date: dISO,
+              date: dateISO,
               weightLbs: rec.weightLbs,
               bodyFatPct: rec.bodyFatPct || null,
               source: 'Health Connect'
             });
-            syncedCount++;
+            addedOrUpdated++;
           }
         });
 
-        // Auto-set starting weight if unset
-        if (state.settings.startWeightLbs <= 0 && state.weights.length > 0) {
-          const earliest = [...state.weights]
-            .filter(w => Number(w.weightLbs) > 0)
-            .sort((a, b) => a.date.localeCompare(b.date))[0];
-          if (earliest) state.settings.startWeightLbs = earliest.weightLbs;
+        state.weights.sort((a, b) => a.date.localeCompare(b.date));
+        if (state.weights.length > 0 && state.settings.startWeightLbs <= 0) {
+          state.settings.startWeightLbs = state.weights[0].weightLbs;
         }
 
         const ts = formatSyncTimestamp();
-        state.healthConnectLastSync = `Today ${ts}`;
+        state.healthConnectLastSync = `Synced ${ts}`;
         state.syncDiagnostics.healthConnect = {
           status: 'ok',
-          message: syncedCount > 0
-            ? `Synced ${syncedCount} weigh-in${syncedCount === 1 ? '' : 's'} (${weightSamples.length} wt / ${bfSamples.length} BF read).`
-            : `Up to date (${weightSamples.length} wt / ${bfSamples.length} BF checked).`,
-          count: syncedCount,
-          lastSync: state.healthConnectLastSync
+          message: addedOrUpdated > 0 ? `+${addedOrUpdated} weigh-in(s)` : `${weightSamples.length} checked, up to date`,
+          count: weightSamples.length,
+          lastSync: ts
         };
         saveState();
+        if (currentTab === 'weight') {
+          renderWeight();
+          refreshIcons();
+        }
         if (!silent) {
-          renderCurrentTab();
-          showToast(syncedCount > 0 ? `Synced ${syncedCount} weigh-in(s) from Health Connect!` : 'Health Connect is up to date!', 'success');
+          showToast(addedOrUpdated > 0 ? `Health Connect synced (${addedOrUpdated} updated)` : 'Health Connect is up to date');
         }
-        return true;
+        return { ok: true, added: addedOrUpdated };
       } catch (err) {
-        const msg = err && err.message ? err.message : 'Health Connect read error';
-        state.syncDiagnostics.healthConnect = {
-          status: 'error',
-          message: msg,
-          count: 0,
-          lastSync: formatSyncTimestamp()
-        };
+        const msg = err && err.message ? err.message : 'Health Connect sync failed';
+        state.syncDiagnostics.healthConnect = { status: 'error', message: msg, count: 0, lastSync: formatSyncTimestamp() };
         saveState();
-        if (!silent) showToast(`Health Connect failed: ${msg}`, 'error');
-        return false;
-      }
-    }
-
-    function parseIcsDateToISO(rawVal) {
-      if (!rawVal) return null;
-      const m = String(rawVal).trim().match(/(\d{4})(\d{2})(\d{2})/);
-      if (!m) return null;
-      return `${m[1]}-${m[2]}-${m[3]}`;
-    }
-
-    function detectRunCategory(title, desc = '') {
-      const t = `${title} ${desc}`.toLowerCase();
-      if (t.includes('long')) return 'Long Run';
-      if (t.includes('tempo') || t.includes('threshold')) return 'Tempo';
-      if (t.includes('interval') || t.includes('rep') || t.includes('speed') || t.includes('track') || t.includes('hill')) return 'Intervals';
-      if (t.includes('race') || t.includes('marathon') || t.includes('10k race') || t.includes('5k race')) return 'Race';
-      return 'Easy';
-    }
-
-    function parseRunnaIcs(icsText) {
-      if (!icsText || typeof icsText !== 'string') return [];
-      const unfolded = icsText.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
-      const lines = unfolded.split(/\r?\n/);
-      const events = [];
-      let current = null;
-
-      for (const line of lines) {
-        if (line === 'BEGIN:VEVENT') {
-          current = {};
-        } else if (line === 'END:VEVENT') {
-          if (current && current.date && current.summary) {
-            events.push(current);
-          }
-          current = null;
-        } else if (current) {
-          const colonIdx = line.indexOf(':');
-          if (colonIdx === -1) continue;
-          const keyPart = line.slice(0, colonIdx).split(';')[0].toUpperCase();
-          const valPart = line.slice(colonIdx + 1).replace(/\\n/g, ' ').replace(/\\,/g, ',').trim();
-          if (keyPart === 'DTSTART') current.date = parseIcsDateToISO(valPart);
-          else if (keyPart === 'SUMMARY') current.summary = valPart;
-          else if (keyPart === 'DESCRIPTION') current.description = valPart;
-          else if (keyPart === 'UID') current.uid = valPart;
-        }
-      }
-      return events;
-    }
-
-    async function syncRunnaCalendar(silent = false) {
-      const rawUrl = (state.settings.runnaIcsUrl || '').trim();
-      if (!rawUrl) {
-        state.syncDiagnostics.runna = { status: 'error', message: 'No Runna .ics URL saved in Settings.', count: 0, lastSync: formatSyncTimestamp() };
-        saveState();
-        if (!silent) showToast('Add your Runna .ics URL in Settings first', 'warn');
-        return false;
-      }
-
-      const fetchUrl = rawUrl.replace(/^webcal:\/\//i, 'https://');
-      try {
-        const res = await nativeHttpRequest({ method: 'GET', url: fetchUrl });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status} fetching Runna calendar`);
-        }
-        const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
-        const events = parseRunnaIcs(text);
-        const today = getTodayISO();
-        const upcoming = events.filter(ev => ev.date >= today).sort((a, b) => a.date.localeCompare(b.date));
-
-        Object.keys(state.weeklyPlan).forEach(dISO => {
-          if (dISO >= today) {
-            state.weeklyPlan[dISO] = (state.weeklyPlan[dISO] || []).filter(a => !(a.type === 'run' && a.source === 'runna' && !a.completed));
-          }
-        });
-
-        upcoming.forEach(ev => {
-          if (!state.weeklyPlan[ev.date]) state.weeklyPlan[ev.date] = [];
-          const exists = state.weeklyPlan[ev.date].some(a => a.type === 'run' && a.title === ev.summary);
-          if (!exists) {
-            state.weeklyPlan[ev.date].push({
-              id: uid(),
-              type: 'run',
-              source: 'runna',
-              runCategory: detectRunCategory(ev.summary, ev.description),
-              title: ev.summary,
-              description: ev.description || '',
-              completed: false
-            });
-          }
-        });
-
-        const ts = formatSyncTimestamp();
-        state.runnaLastSync = `Today ${ts}`;
-        state.syncDiagnostics.runna = {
-          status: 'ok',
-          message: `Synced ${upcoming.length} upcoming Runna session${upcoming.length === 1 ? '' : 's'}.`,
-          count: upcoming.length,
-          lastSync: state.runnaLastSync
-        };
-        state.schedulerNote = `Runna synced (${upcoming.length} upcoming runs). Tap Auto-Plan Lifts to place weights safely around them.`;
-        saveState();
-        if (!silent) {
-          renderCurrentTab();
-          showToast(`Runna synced: ${upcoming.length} upcoming runs`, 'success');
-        }
-        return true;
-      } catch (err) {
-        const msg = err && err.message ? err.message : 'Network/CORS error';
-        state.syncDiagnostics.runna = { status: 'error', message: msg, count: 0, lastSync: formatSyncTimestamp() };
-        saveState();
-        if (!silent) showToast(`Runna sync failed: ${msg}`, 'error');
-        return false;
-      }
-    }
-
-    async function getGarminBearerToken(forceRefresh = false) {
-      const apiKey = (state.settings.garminToken || '').trim();
-      if (!apiKey) throw new Error('No Garmin Personal API Key saved in Settings.');
-
-      const now = Date.now();
-      if (!forceRefresh && state.garminAuth && state.garminAuth.token && state.garminAuth.expiresAt > now) {
-        return state.garminAuth.token;
-      }
-
-      const tokenUrl = 'https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token';
-      const res = await nativeHttpRequest({
-        method: 'POST',
-        url: tokenUrl,
-        headers: {
-          'Authorization': `ApiKey ${apiKey}`,
-          'Accept': 'application/json, text/plain, */*'
-        }
-      });
-
-      if (!res.ok) {
-        throw new Error(`Token exchange failed (HTTP ${res.status})`);
-      }
-
-      let token = '';
-      if (typeof res.data === 'string') {
-        const trimmed = res.data.trim();
-        if (trimmed.startsWith('{')) {
-          const body = JSON.parse(trimmed);
-          token = body.access_token || body.accessToken || body.token || '';
-        } else {
-          token = trimmed.replace(/^"|"$/g, '');
-        }
-      } else if (res.data && typeof res.data === 'object') {
-        token = res.data.access_token || res.data.accessToken || res.data.token || '';
-      }
-
-      if (!token) {
-        throw new Error('Garmin token response was empty');
-      }
-
-      state.garminAuth = {
-        token,
-        expiresAt: now + (23 * 60 * 60 * 1000)
-      };
-      saveState();
-      return token;
-    }
-
-    async function syncGarminActivities(silent = false) {
-      const apiKey = (state.settings.garminToken || '').trim();
-      if (!apiKey) {
-        state.syncDiagnostics.garmin = { status: 'error', message: 'No Garmin Personal API Key saved in Settings.', count: 0, lastSync: formatSyncTimestamp() };
-        saveState();
-        if (!silent) showToast('Add your Garmin Personal API Key in Settings first', 'warn');
-        return false;
-      }
-
-      try {
-        let token = await getGarminBearerToken(false);
-        const actUrl = 'https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities?start=0&limit=25';
-        let res = await nativeHttpRequest({
-          method: 'GET',
-          url: actUrl,
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Accept': 'application/json, text/plain, */*'
-          }
-        });
-
-        if (res.status === 401) {
-          token = await getGarminBearerToken(true);
-          res = await nativeHttpRequest({
-            method: 'GET',
-            url: actUrl,
-            headers: {
-              'Authorization': `Bearer ${token}`,
-              'Accept': 'application/json, text/plain, */*'
-            }
-          });
-        }
-
-        if (!res.ok) {
-          throw new Error(`Activities fetch failed (HTTP ${res.status})`);
-        }
-
-        const list = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
-        const activities = Array.isArray(list) ? list : (list && Array.isArray(list.activities) ? list.activities : []);
-
-        const runActivities = activities.filter(a => {
-          const typeKey = ((a.activityType && a.activityType.typeKey) || a.activityTypeKey || '').toLowerCase();
-          return typeKey.includes('running') || typeKey.includes('run') || typeKey.includes('treadmill');
-        });
-
-        let addedCount = 0;
-        runActivities.forEach(a => {
-          const gId = String(a.activityId || a.id || '');
-          if (!gId) return;
-          if (state.runs.some(r => String(r.garminActivityId) === gId)) return;
-
-          const distKm = Number(((Number(a.distance) || 0) / 1000).toFixed(2));
-          const durSec = Math.round(Number(a.duration) || 0);
-          const dateISO = a.startTimeLocal ? String(a.startTimeLocal).slice(0, 10) : getTodayISO();
-          const title = a.activityName || `${distKm.toFixed(1)}km Run`;
-          const runType = detectRunCategory(title);
-          const avgHr = Math.round(Number(a.averageHR) || 0);
-          const maxHr = Math.round(Number(a.maxHR) || 0);
-
-          state.runs.unshift({
-            id: uid(),
-            garminActivityId: gId,
-            title,
-            date: dateISO,
-            type: runType,
-            distanceKm: distKm,
-            durationSec: durSec,
-            avgHr,
-            maxHr,
-            elevationGainM: Math.round(Number(a.elevationGain) || 0),
-            avgCadence: Math.round(Number(a.averageRunningCadenceInStepsPerMinute) || 0),
-            calories: Math.round(Number(a.calories) || (distKm * 75)),
-            source: 'Garmin',
-            hrZones: null,
-            splits: [],
-            notes: ''
-          });
-          addedCount++;
-        });
-
-        const ts = formatSyncTimestamp();
-        state.garminLastSync = `Today ${ts}`;
-        state.syncDiagnostics.garmin = {
-          status: 'ok',
-          message: addedCount > 0 ? `Imported ${addedCount} new run${addedCount === 1 ? '' : 's'} (${runActivities.length} checked).` : `Up to date (${runActivities.length} Garmin runs checked).`,
-          count: addedCount,
-          lastSync: state.garminLastSync
-        };
-        saveState();
-        if (!silent) {
-          renderCurrentTab();
-          showToast(addedCount > 0 ? `Synced ${addedCount} new Garmin run(s)!` : 'Garmin is up to date!', 'success');
-        }
-        return true;
-      } catch (err) {
-        const msg = err && err.message ? err.message : 'Network/CORS error';
-        state.syncDiagnostics.garmin = { status: 'error', message: msg, count: 0, lastSync: formatSyncTimestamp() };
-        saveState();
-        if (!silent) showToast(`Garmin sync failed: ${msg}`, 'error');
-        return false;
+        if (!silent) showToast(`Health Connect: ${msg}`, 'error');
+        return { ok: false, added: 0 };
       }
     }
 
@@ -1195,48 +1289,259 @@
       if (syncInProgress) return;
       syncInProgress = true;
       showToast('Syncing Runna, Garmin & Health Connect...', 'info');
-      const rOk = state.settings.runnaIcsUrl ? await syncRunnaCalendar(true) : false;
-      const gOk = state.settings.garminToken ? await syncGarminActivities(true) : false;
-      const hOk = await syncHealthConnect(true);
-      state.lastAutoSyncAt = Date.now();
-      saveState();
-      syncInProgress = false;
-      renderCurrentTab();
-      if (rOk || gOk || hOk) {
-        showToast('Sync complete!', 'success');
-      } else {
-        showToast('Check Settings for sync status details', 'warn');
+      try {
+        const tasks = [];
+        if ((state.settings.runnaIcsUrl || '').trim()) tasks.push(syncRunnaCalendar(true));
+        if ((state.settings.garminToken || '').trim()) tasks.push(syncGarminActivities(true));
+        if (getHealthPlugin()) tasks.push(syncHealthConnect(true));
+
+        if (tasks.length === 0) {
+          showToast('Configure Runna or Garmin in Settings first', 'warn');
+        } else {
+          await Promise.allSettled(tasks);
+          state.lastAutoSyncAt = Date.now();
+          saveState();
+          renderCurrentTab();
+          refreshIcons();
+          showToast('Sync complete!');
+        }
+      } finally {
+        syncInProgress = false;
       }
     }
 
     async function autoSyncIfNeeded() {
       if (syncInProgress) return;
-      const hasRunna = Boolean((state.settings.runnaIcsUrl || '').trim());
-      const hasGarmin = Boolean((state.settings.garminToken || '').trim());
-      const hasHealth = Boolean(getHealthPlugin());
-      if (!hasRunna && !hasGarmin && !hasHealth) return;
-
       const THIRTY_MINS = 30 * 60 * 1000;
       if (Date.now() - (state.lastAutoSyncAt || 0) < THIRTY_MINS) return;
 
+      const hasRunna = Boolean((state.settings.runnaIcsUrl || '').trim());
+      const hasGarmin = Boolean((state.settings.garminToken || '').trim());
+      const hasHC = Boolean(getHealthPlugin());
+      if (!hasRunna && !hasGarmin && !hasHC) return;
+
       syncInProgress = true;
-      state.lastAutoSyncAt = Date.now();
-      saveState();
+      let gOk = false;
+      let addedRuns = 0;
+      let hOk = false;
+      let addedWeights = 0;
 
-      const prevNewRuns = state.syncDiagnostics.garmin.count || 0;
-      const rOk = hasRunna ? await syncRunnaCalendar(true) : false;
-      const gOk = hasGarmin ? await syncGarminActivities(true) : false;
-      const hOk = hasHealth ? await syncHealthConnect(true) : false;
-      syncInProgress = false;
+      try {
+        if (hasRunna) await syncRunnaCalendar(true);
+        if (hasGarmin) {
+          const gRes = await syncGarminActivities(true);
+          gOk = gRes.ok;
+          addedRuns = gRes.added;
+        }
+        if (hasHC) {
+          const hRes = await syncHealthConnect(true);
+          hOk = hRes.ok;
+          addedWeights = hRes.added;
+        }
+        state.lastAutoSyncAt = Date.now();
+        saveState();
+      } finally {
+        syncInProgress = false;
+      }
 
-      if (rOk || gOk || hOk) {
-        renderCurrentTab();
-        const addedRuns = state.syncDiagnostics.garmin.count || 0;
-        const addedWeights = state.syncDiagnostics.healthConnect.count || 0;
-        if (gOk && addedRuns > 0 && addedRuns !== prevNewRuns) {
-          showToast(`Auto-synced ${addedRuns} new Garmin run(s)!`, 'info');
-        } else if (hOk && addedWeights > 0) {
-          showToast(`Auto-synced ${addedWeights} weigh-in(s) from Health Connect!`, 'info');
+      if (gOk && addedRuns > 0) {
+        showToast(`Auto-synced ${addedRuns} new Garmin run(s)!`, 'info');
+      } else if (hOk && addedWeights > 0) {
+        showToast(`Auto-synced ${addedWeights} weigh-in(s) from Health Connect!`, 'info');
+      }
+    }
+
+    /* ==========================================================================
+       HYBRID OVER-THE-AIR (OTA) + GITHUB RELEASES APK UPDATER
+       ========================================================================== */
+    function getAppMeta() {
+      const m = window.APEXTRACK_META || {};
+      return {
+        version: String(m.version || '2.3'),
+        buildNumber: Number(m.buildNumber) || 0,
+        repo: String(m.repo || '').trim(),
+        nativeVersion: Number(m.nativeVersion) || 2
+      };
+    }
+
+    function getConfiguredGithubRepo() {
+      return (state.settings.githubRepo || '').trim() || getAppMeta().repo;
+    }
+
+    function getUpdaterPlugin() {
+      const plugins = window.Capacitor && window.Capacitor.Plugins;
+      if (!plugins) return null;
+      return plugins.CapacitorUpdater || null;
+    }
+
+    function notifyUpdaterReady() {
+      try {
+        const Updater = getUpdaterPlugin();
+        if (Updater && typeof Updater.notifyAppReady === 'function') {
+          Updater.notifyAppReady().catch(() => {});
+        }
+      } catch (e) { /* Ignore outside native shell */ }
+    }
+
+    function parseBuildFromTag(tag) {
+      const m = String(tag || '').match(/v?\d+\.(\d+)/);
+      return m ? Number(m[1]) : 0;
+    }
+
+    async function checkForAppUpdate(silent = false) {
+      if (updateBusy) return;
+      const repo = getConfiguredGithubRepo();
+      if (!repo) {
+        updateStatusText = 'Set your GitHub repo (owner/repo) below to check for updates.';
+        if (!silent) {
+          showToast('Add your GitHub repo in Settings first', 'warn');
+          if (!document.getElementById('modal-backdrop').classList.contains('hidden')) openSettingsModal();
+        }
+        return;
+      }
+
+      if (silent) {
+        const SIX_HOURS = 6 * 60 * 60 * 1000;
+        if (Date.now() - (state.lastUpdateCheckAt || 0) < SIX_HOURS) return;
+      }
+
+      updateBusy = true;
+      updateStatusText = 'Checking GitHub Releases...';
+      if (!silent && !document.getElementById('modal-backdrop').classList.contains('hidden')) {
+        openSettingsModal();
+      }
+
+      try {
+        const headers = { 'Accept': 'application/vnd.github+json' };
+        const ghToken = (state.settings.githubToken || '').trim();
+        if (ghToken) headers['Authorization'] = `Bearer ${ghToken}`;
+
+        const relUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+        const res = await nativeHttpRequest({ method: 'GET', url: relUrl, headers });
+
+        if (res.status === 404) {
+          throw new Error('No GitHub Release found yet (or private repo needs a token)');
+        }
+        if (!res.ok) {
+          throw new Error(`GitHub API error (HTTP ${res.status})`);
+        }
+
+        const release = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+        const assets = Array.isArray(release.assets) ? release.assets : [];
+        const tag = String(release.tag_name || '').trim();
+        const latestVersion = tag.replace(/^v/i, '') || '0.0';
+
+        let latestBuild = parseBuildFromTag(tag);
+        let latestNativeVersion = getAppMeta().nativeVersion;
+
+        const manifestAsset = assets.find(a => a.name === 'update-manifest.json');
+        if (manifestAsset && manifestAsset.browser_download_url && !ghToken) {
+          try {
+            const mRes = await nativeHttpRequest({ method: 'GET', url: manifestAsset.browser_download_url });
+            if (mRes.ok && mRes.data) {
+              const mData = typeof mRes.data === 'string' ? JSON.parse(mRes.data) : mRes.data;
+              if (Number(mData.buildNumber) > 0) latestBuild = Number(mData.buildNumber);
+              if (Number(mData.nativeVersion) > 0) latestNativeVersion = Number(mData.nativeVersion);
+            }
+          } catch (e) { /* Fallback to tag metadata */ }
+        }
+
+        const otaAsset = assets.find(a => a.name === 'www-bundle.zip');
+        const apkAsset = assets.find(a => a.name && a.name.toLowerCase().endsWith('.apk'));
+
+        const meta = getAppMeta();
+        state.lastUpdateCheckAt = Date.now();
+        saveState();
+
+        if (latestBuild > meta.buildNumber && (otaAsset || apkAsset)) {
+          const requiresApk = latestNativeVersion > meta.nativeVersion || !otaAsset || !getUpdaterPlugin();
+          availableUpdate = {
+            version: latestVersion,
+            buildNumber: latestBuild,
+            nativeVersion: latestNativeVersion,
+            requiresApk,
+            otaUrl: otaAsset ? otaAsset.browser_download_url : '',
+            apkUrl: apkAsset ? apkAsset.browser_download_url : (release.html_url || ''),
+            releaseUrl: release.html_url || '',
+            privateRepo: Boolean(ghToken)
+          };
+          updateBannerDismissed = false;
+          updateStatusText = requiresApk
+            ? `v${latestVersion} available (APK update required).`
+            : `v${latestVersion} ready for instant OTA install!`;
+
+          if (!silent) showToast(`Update v${latestVersion} available!`, 'info');
+          if (currentTab === 'home') {
+            renderHome();
+            refreshIcons();
+          }
+        } else {
+          availableUpdate = null;
+          updateStatusText = `Up to date on v${meta.version} (checked ${formatSyncTimestamp()}).`;
+          if (!silent) showToast(`You're on the latest version (v${meta.version})`, 'success');
+        }
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'Update check failed';
+        updateStatusText = msg;
+        if (!silent) showToast(msg, 'error');
+      } finally {
+        updateBusy = false;
+        if (!silent && !document.getElementById('modal-backdrop').classList.contains('hidden')) {
+          openSettingsModal();
+        }
+      }
+    }
+
+    async function installAvailableUpdate() {
+      if (!availableUpdate || updateBusy) return;
+
+      if (availableUpdate.requiresApk || availableUpdate.privateRepo) {
+        const targetUrl = availableUpdate.apkUrl || availableUpdate.releaseUrl;
+        if (targetUrl) {
+          window.open(targetUrl, '_blank');
+          showToast('Opening APK download...', 'info');
+        } else {
+          showToast('No APK URL found on this release', 'error');
+        }
+        return;
+      }
+
+      const Updater = getUpdaterPlugin();
+      if (!Updater) {
+        showToast('Instant OTA runs inside the Android app', 'warn');
+        return;
+      }
+
+      updateBusy = true;
+      updateStatusText = `Downloading v${availableUpdate.version}...`;
+      showToast(`Downloading v${availableUpdate.version}...`, 'info');
+      if (!document.getElementById('modal-backdrop').classList.contains('hidden')) {
+        openSettingsModal();
+      }
+
+      try {
+        const bundle = await Updater.download({
+          url: availableUpdate.otaUrl,
+          version: availableUpdate.version
+        });
+        if (!bundle || !bundle.id) {
+          throw new Error('Download did not return a valid bundle');
+        }
+        updateStatusText = `Applying v${availableUpdate.version}...`;
+        showToast(`Applying v${availableUpdate.version}...`, 'success');
+        await Updater.set({ id: bundle.id });
+        if (typeof Updater.reload === 'function') {
+          await Updater.reload();
+        }
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'OTA install failed';
+        updateStatusText = `OTA failed: ${msg}`;
+        showToast('OTA failed — try Download APK', 'error');
+        if (availableUpdate) availableUpdate.requiresApk = true;
+      } finally {
+        updateBusy = false;
+        if (!document.getElementById('modal-backdrop').classList.contains('hidden')) {
+          openSettingsModal();
         }
       }
     }
@@ -1248,17 +1553,15 @@
       const today = getTodayISO();
       const totals = getFoodTotalsForDate(today);
       const calMeta = getTodayEffectiveCalories();
-      const targetKcal = calMeta.total;
-      const remaining = Math.round(targetKcal - totals.kcal);
-      const pct = Math.min(100, Math.round((totals.kcal / Math.max(1, targetKcal)) * 100));
-
-      const radius = 38;
-      const circumference = 2 * Math.PI * radius;
-      const dashOffset = circumference - (pct / 100) * circumference;
-
+      const remaining = Math.round(calMeta.total - totals.kcal);
       const pTarget = Number(state.settings.proteinTarget) || 180;
       const cTarget = Number(state.settings.carbsTarget) || 220;
       const fTarget = Number(state.settings.fatTarget) || 65;
+
+      const radius = 38;
+      const circumference = 2 * Math.PI * radius;
+      const pct = Math.min(1, Math.max(0, totals.kcal / Math.max(1, calMeta.total)));
+      const dashOffset = circumference * (1 - pct);
 
       const todayActs = state.weeklyPlan[today] || [];
       const doneCount = todayActs.filter(a => a.completed).length;
@@ -1270,7 +1573,28 @@
       }
       const selectedDayActs = state.weeklyPlan[selectedPlanDayISO] || [];
 
+      const updateBannerHtml = (availableUpdate && !updateBannerDismissed) ? `
+        <div class="bg-gradient-to-r from-emerald-500/15 via-cyan-500/15 to-emerald-500/15 border border-emerald-500/40 rounded-3xl p-3.5 flex items-center justify-between gap-2.5 shadow-sm">
+          <div class="min-w-0">
+            <p class="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">Update Ready: v${escapeHtml(availableUpdate.version)}</p>
+            <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+              ${availableUpdate.requiresApk || availableUpdate.privateRepo ? 'Tap to download new APK' : 'Instant 2-second over-the-air update'}
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button onclick="installAvailableUpdate()" class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-extrabold active:scale-95 transition">
+              ${updateBusy ? '...' : (availableUpdate.requiresApk || availableUpdate.privateRepo ? 'Get APK' : 'Update')}
+            </button>
+            <button onclick="updateBannerDismissed = true; renderHome(); refreshIcons();" aria-label="Dismiss" class="w-7 h-7 rounded-xl bg-slate-200/70 dark:bg-slate-800/80 flex items-center justify-center text-slate-500">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+      ` : '';
+
       const html = `
+        ${updateBannerHtml}
+
         <!-- Daily Fuel Card -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm space-y-3">
           <div class="flex items-center justify-between">
@@ -2630,14 +2954,14 @@
 
       const html = `
         <div class="grid grid-cols-2 gap-2.5">
-          <button onclick="syncGarminActivities()" class="flex items-center justify-between bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 rounded-3xl px-4 py-3.5 shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition">
+          <button onclick="syncGarminActivities(false)" class="flex items-center justify-between bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 rounded-3xl px-4 py-3.5 shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition">
             <div class="text-left min-w-0">
               <p class="text-xs font-extrabold">Sync Garmin</p>
               <p class="text-[10px] font-semibold opacity-80 truncate">${escapeHtml(state.garminLastSync)}</p>
             </div>
             <i data-lucide="watch" class="w-5 h-5 stroke-[2.5] shrink-0"></i>
           </button>
-          <button onclick="syncRunnaCalendar()" class="flex items-center justify-between bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 text-slate-900 dark:text-white rounded-3xl px-4 py-3.5 shadow-sm active:scale-[0.99] transition">
+          <button onclick="syncRunnaCalendar(false)" class="flex items-center justify-between bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 text-slate-900 dark:text-white rounded-3xl px-4 py-3.5 shadow-sm active:scale-[0.99] transition">
             <div class="text-left min-w-0">
               <p class="text-xs font-extrabold">Sync Runna</p>
               <p class="text-[10px] font-semibold text-slate-500 truncate">${escapeHtml(state.runnaLastSync || 'Not synced')}</p>
@@ -3181,12 +3505,15 @@
     }
 
     /* ==========================================================================
-       6. SETTINGS SHEET (STAYS OPEN ON SAVE)
+       6. SETTINGS SHEET, JSON BACKUP & RESET
        ========================================================================== */
     function openSettingsModal() {
       clearDataConfirmStep = false;
       const s = state.settings;
       const hcDiag = state.syncDiagnostics.healthConnect || { status: 'idle', message: 'Not synced yet', lastSync: '' };
+      const meta = getAppMeta();
+      const effectiveRepo = getConfiguredGithubRepo();
+      const otaSupported = Boolean(getUpdaterPlugin());
       openModal('Settings', `
         <form onsubmit="saveSettings(event)" class="space-y-4">
           <div class="space-y-2.5">
@@ -3267,10 +3594,10 @@
             </button>
 
             <div class="grid grid-cols-2 gap-2 pt-1">
-              <button type="button" onclick="saveSettingsFromInputs(true); syncRunnaCalendar().then(() => openSettingsModal())" class="py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
+              <button type="button" onclick="saveSettingsFromInputs(true); syncRunnaCalendar(false).then(() => openSettingsModal())" class="py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
                 Sync Runna Now
               </button>
-              <button type="button" onclick="saveSettingsFromInputs(true); syncGarminActivities().then(() => openSettingsModal())" class="py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-700 dark:text-cyan-400 text-xs font-bold">
+              <button type="button" onclick="saveSettingsFromInputs(true); syncGarminActivities(false).then(() => openSettingsModal())" class="py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-700 dark:text-cyan-400 text-xs font-bold">
                 Sync Garmin Now
               </button>
             </div>
@@ -3306,6 +3633,37 @@
             </div>
           </div>
 
+          <!-- App Updates (Instant OTA + GitHub Releases APK) -->
+          <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">App Updates (OTA)</p>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${otaSupported ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-slate-200 dark:bg-slate-800 text-slate-500'}">
+                v${escapeHtml(meta.version)} ${otaSupported ? '• OTA Ready' : '• Preview'}
+              </span>
+            </div>
+
+            <input id="set-gh-repo" type="text" value="${escapeHtml(effectiveRepo)}" placeholder="GitHub Repo (e.g. user/apextrack)" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white" />
+            <div class="relative">
+              <input id="set-gh-token" type="password" value="${escapeHtml(s.githubToken || '')}" placeholder="GitHub Token (only needed if repo is private)" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-3 pr-10 py-2 text-xs text-slate-900 dark:text-white" />
+              <button type="button" onclick="const el=document.getElementById('set-gh-token'); el.type=el.type==='password'?'text':'password'" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+                <i data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+
+            <div class="flex gap-2">
+              <button type="button" onclick="saveSettingsFromInputs(true); checkForAppUpdate(false)" ${updateBusy ? 'disabled' : ''} class="flex-1 py-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-700 dark:text-cyan-400 text-xs font-bold flex items-center justify-center gap-1.5">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> ${updateBusy ? 'Working...' : 'Check for Updates'}
+              </button>
+              ${availableUpdate ? `
+                <button type="button" onclick="installAvailableUpdate()" ${updateBusy ? 'disabled' : ''} class="flex-1 py-2.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-extrabold">
+                  ${availableUpdate.requiresApk || availableUpdate.privateRepo ? `Download v${escapeHtml(availableUpdate.version)}` : `Install v${escapeHtml(availableUpdate.version)}`}
+                </button>
+              ` : ''}
+            </div>
+
+            ${updateStatusText ? `<p class="text-[11px] text-slate-500 dark:text-slate-400 px-1">${escapeHtml(updateStatusText)}</p>` : ''}
+          </div>
+
           <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Data Backup & Reset</p>
             <div class="grid grid-cols-2 gap-2">
@@ -3338,6 +3696,9 @@
       if (!startEl) return;
       const startLbs = bodyInputToLbs(startEl.value);
       const goalLbs = bodyInputToLbs(document.getElementById('set-goalw').value);
+      const prevGarmin = state.settings.garminToken;
+      const nextGarmin = document.getElementById('set-garmin').value.trim();
+
       state.settings = {
         ...state.settings,
         bodyUnit: document.getElementById('set-body-unit').value,
@@ -3350,9 +3711,17 @@
         goalWeightLbs: goalLbs > 0 ? goalLbs : state.settings.goalWeightLbs,
         trainingBumpEnabled: document.getElementById('set-bump-on').checked,
         trainingBumpKcal: Number(document.getElementById('set-bump-kcal').value) || 300,
-        garminToken: document.getElementById('set-garmin').value.trim(),
-        runnaIcsUrl: document.getElementById('set-runna').value.trim()
+        garminToken: nextGarmin,
+        runnaIcsUrl: document.getElementById('set-runna').value.trim(),
+        githubRepo: (document.getElementById('set-gh-repo') ? document.getElementById('set-gh-repo').value.trim() : state.settings.githubRepo),
+        githubToken: (document.getElementById('set-gh-token') ? document.getElementById('set-gh-token').value.trim() : state.settings.githubToken)
       };
+
+      // Invalidate cached Garmin JWT if API key changed
+      if (prevGarmin !== nextGarmin) {
+        state.garminAuth = { token: '', expiresAt: 0 };
+      }
+
       saveState();
       if (!silent) showToast('Settings saved');
     }
@@ -3361,6 +3730,7 @@
       e.preventDefault();
       saveSettingsFromInputs(false);
       renderCurrentTab();
+      refreshIcons();
     }
 
     function exportBackupJSON() {
@@ -3373,33 +3743,37 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
-        URL.revokeObjectURL(url);
-        showToast('Backup JSON downloaded');
-      } catch (err) {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Backup JSON exported!');
+      } catch (e) {
         showToast('Export failed', 'error');
       }
     }
 
     function handleImportBackup(e) {
-      const file = e.target.files[0];
+      const file = e.target.files && e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (ev) => {
+      reader.onload = () => {
         try {
-          const parsed = JSON.parse(ev.target.result);
-          if (!parsed || !parsed.settings || !Array.isArray(parsed.weights)) throw new Error('Invalid');
-          state = parsed;
+          const parsed = JSON.parse(String(reader.result || ''));
+          if (!parsed || !parsed.settings || !Array.isArray(parsed.weights)) {
+            throw new Error('Invalid ApexTrack backup file');
+          }
+          state = { ...createCleanState(), ...parsed };
           saveState();
           applyTheme();
           closeModal();
           renderCurrentTab();
+          refreshIcons();
           showToast('Backup restored successfully!');
         } catch (err) {
-          showToast('Invalid backup JSON file', 'error');
+          showToast('Invalid JSON backup file', 'error');
+        } finally {
+          e.target.value = '';
         }
       };
       reader.readAsText(file);
-      e.target.value = '';
     }
 
     function handleClearAllData() {
@@ -3407,60 +3781,31 @@
       if (!clearDataConfirmStep) {
         clearDataConfirmStep = true;
         if (btn) {
-          btn.textContent = 'Tap again to permanently erase all logs';
-          btn.className = 'w-full py-2.5 rounded-xl bg-rose-600 text-white font-bold text-xs transition';
+          btn.textContent = 'Tap again to permanently erase all data';
+          btn.classList.add('bg-rose-500', 'text-white');
         }
         return;
       }
-      cleanupActiveWorkout();
+      localStorage.removeItem(STORAGE_KEY);
       state = createCleanState();
       saveState();
       applyTheme();
       closeModal();
-      renderCurrentTab();
-      showToast('All data cleared — fresh start!', 'info');
+      switchTab('home');
+      showToast('All data cleared', 'warn');
     }
 
     /* ==========================================================================
-       INITIALIZE APP, ANDROID BACK BUTTON & APP LIFECYCLE
+       BOOTSTRAP
        ========================================================================== */
-    function onAppResume() {
-      syncRestTimerFromClock();
-      autoSyncIfNeeded();
-    }
-
-    function setupNativeHandlers() {
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) onAppResume();
-      });
-
-      const CapApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-      if (CapApp) {
-        CapApp.addListener('backButton', () => {
-          const modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
-          if (modalOpen) {
-            closeModal();
-            return;
-          }
-          if (currentTab !== 'home') {
-            switchTab('home');
-            return;
-          }
-          CapApp.exitApp();
-        });
-
-        CapApp.addListener('appStateChange', ({ isActive }) => {
-          if (isActive) onAppResume();
-        });
-      }
-    }
-
     window.addEventListener('DOMContentLoaded', () => {
+      notifyUpdaterReady();
       applyTheme();
       document.getElementById('header-date').textContent = formatHeaderDate();
       setupNativeHandlers();
       switchTab('home');
       setTimeout(() => autoSyncIfNeeded(), 800);
+      setTimeout(() => checkForAppUpdate(true), 2500);
     });
   </script>
 </body>
