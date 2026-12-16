@@ -2788,9 +2788,27 @@
       }
     }
 
+    function cleanGarminToken(raw) {
+      return String(raw || '')
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .replace(/^bearer\s+/i, '')
+        .replace(/\s+/g, '');
+    }
+
+    function getGarminHeaders(token) {
+      return {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'DI-Backend': 'connectapi.garmin.com',
+        NK: 'NT',
+        'User-Agent': 'GCM-iOS-5.7.2.1'
+      };
+    }
+
     async function fetchGarminRunSplits(runId, showFeedback = false) {
       const r = (state.runs || []).find(x => x.id === runId);
-      const token = (state.settings.garminToken || '').trim();
+      const token = cleanGarminToken(state.settings.garminToken);
       if (!r || !r.garminId || !token) return;
 
       splitsLoadingRunId = runId;
@@ -2801,7 +2819,7 @@
         const res = await nativeHttpRequest({
           method: 'GET',
           url,
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+          headers: getGarminHeaders(token)
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
@@ -3101,6 +3119,14 @@
     /* ==========================================================================
        6. INTEGRATIONS (GARMIN, RUNNA .ICS, HEALTH CONNECT) & ZERO-REDIRECT OTA UPDATER
        ========================================================================== */
+    function normalizePlanTitle(title) {
+      return String(title || '')
+        .replace(/^[^a-zA-Z0-9]+/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    }
+
     function reconcileCompletedPlanItems() {
       let changed = false;
       const runDates = new Set((state.runs || []).map(r => r.date).filter(Boolean));
@@ -3108,7 +3134,29 @@
 
       Object.keys(state.weeklyPlan || {}).forEach(dateISO => {
         const items = state.weeklyPlan[dateISO] || [];
+        const deduped = [];
+        const seen = new Map();
+
         items.forEach(item => {
+          const key = `${item.type}|${normalizePlanTitle(item.title)}`;
+          if (seen.has(key)) {
+            const kept = seen.get(key);
+            if (item.done && !kept.done) kept.done = true;
+            if (item.runCategory && item.runCategory !== 'Easy' && kept.runCategory === 'Easy') {
+              kept.runCategory = item.runCategory;
+            }
+            changed = true;
+          } else {
+            seen.set(key, item);
+            deduped.push(item);
+          }
+        });
+
+        if (deduped.length !== items.length) {
+          state.weeklyPlan[dateISO] = deduped;
+        }
+
+        deduped.forEach(item => {
           if (item.type === 'run' && runDates.has(dateISO) && !item.done) {
             item.done = true;
             changed = true;
@@ -3171,7 +3219,8 @@
           const sumMatch = ev.match(/SUMMARY:([^\r\n]+)/);
           if (!dtMatch || !sumMatch) return;
           const iso = `${dtMatch[1]}-${dtMatch[2]}-${dtMatch[3]}`;
-          const title = sumMatch[1].replace(/\\,/g, ',').trim();
+          const rawTitle = sumMatch[1].replace(/\\,/g, ',').trim();
+          const title = rawTitle.replace(/^[^a-zA-Z0-9]+/, '').trim() || rawTitle;
           const low = title.toLowerCase();
           const runCategory = low.includes('long')
             ? 'Long Run'
@@ -3183,7 +3232,8 @@
                   ? 'Intervals'
                   : 'Easy';
           if (!state.weeklyPlan[iso]) state.weeklyPlan[iso] = [];
-          const existing = state.weeklyPlan[iso].find(a => a.title === title && a.type === 'run');
+          const normTitle = normalizePlanTitle(title);
+          const existing = state.weeklyPlan[iso].find(a => a.type === 'run' && normalizePlanTitle(a.title) === normTitle);
           if (!existing) {
             state.weeklyPlan[iso].push({ id: uid(), type: 'run', title, runCategory, done: false, source: 'Runna' });
             added++;
@@ -3205,20 +3255,24 @@
     }
 
     async function syncGarminRuns(silent = false) {
-      const token = (state.settings.garminToken || '').trim();
+      const token = cleanGarminToken(state.settings.garminToken);
       if (!token) {
         if (!silent) showToast('Add your Garmin Bearer Token in Settings first', 'info');
         return;
       }
       try {
-        const url = `${GARMIN_API_BASE}/activitylist-service/activities/search/activities?limit=15&start=0`;
-        const res = await nativeHttpRequest({
-          method: 'GET',
-          url,
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-        });
+        const headers = getGarminHeaders(token);
+        const primaryUrl = `${GARMIN_API_BASE}/activitylist-service/activities/search/activities?limit=15&start=0`;
+        let res = await nativeHttpRequest({ method: 'GET', url: primaryUrl, headers });
+
+        if (!res.ok && (res.status === 403 || res.status === 404)) {
+          const fallbackUrl = `https://connect.garmin.com/gc-api/activitylist-service/activities/search/activities?limit=15&start=0`;
+          res = await nativeHttpRequest({ method: 'GET', url: fallbackUrl, headers });
+        }
+
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const list = Array.isArray(res.data) ? res.data : [];
+        const parsed = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+        const list = Array.isArray(parsed) ? parsed : [];
         let added = 0;
         list.forEach(act => {
           const typeKey = (act.activityType && act.activityType.typeKey) || '';
@@ -3249,7 +3303,10 @@
           showToast(`Garmin synced (${added} new runs)`);
         }
       } catch (e) {
-        if (!silent) showToast('Garmin sync failed — check token', 'warn');
+        if (!silent) {
+          const detail = (e && e.message) ? ` (${e.message})` : '';
+          showToast(`Garmin sync failed${detail} — check token`, 'warn');
+        }
       }
     }
 
