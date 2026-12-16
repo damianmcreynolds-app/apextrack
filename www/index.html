@@ -2,10 +2,8 @@
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>ApexTrack — Hybrid Athlete Tracker</title>
-
-  <!-- Offline-first vendor scripts (for Android APK) with automatic CDN fallback (for Web Preview) -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ApexTrack — Hybrid Athlete OS</title>
   <script src="app-meta.js"></script>
   <script src="vendor/tailwind.js"></script>
   <script>if (!window.tailwind) document.write('<script src="https://cdn.tailwindcss.com"><\/script>');</script>
@@ -15,7 +13,9 @@
         darkMode: 'class',
         theme: {
           extend: {
-            fontFamily: { sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'] }
+            fontFamily: {
+              sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'sans-serif']
+            }
           }
         }
       };
@@ -332,12 +332,113 @@
       };
     }
 
+    function mergeLegacyIntoState(target, legacy) {
+      if (!legacy || typeof legacy !== 'object') return false;
+      let mergedSomething = false;
+      const ls = legacy.settings || legacy.config || legacy.prefs || {};
+      const ts = target.settings;
+
+      // Restore Garmin, Runna & Health Connect settings from any legacy field names
+      const runnaUrl = ls.runnaIcsUrl || ls.runnaUrl || ls.runnaCalendarUrl || ls.icsUrl || legacy.runnaIcsUrl || '';
+      const garminTok = ls.garminToken || ls.garminAccessToken || ls.garminBearerToken || ls.garminApiToken || (ls.garmin && (ls.garmin.token || ls.garmin.accessToken)) || legacy.garminToken || '';
+      const garminRef = ls.garminRefreshToken || (ls.garmin && ls.garmin.refreshToken) || '';
+      if (runnaUrl && !ts.runnaIcsUrl) { ts.runnaIcsUrl = runnaUrl; mergedSomething = true; }
+      if (garminTok && !ts.garminToken) { ts.garminToken = garminTok; mergedSomething = true; }
+      if (garminRef && !ts.garminRefreshToken) { ts.garminRefreshToken = garminRef; mergedSomething = true; }
+      if (ls.healthConnectEnabled || ls.hcEnabled) { ts.healthConnectEnabled = true; mergedSomething = true; }
+
+      // Restore targets & units
+      ['calorieTarget', 'proteinTarget', 'carbsTarget', 'fatTarget', 'goalWeightLbs', 'bodyUnit', 'gymUnit', 'theme', 'trainingBumpKcal'].forEach(k => {
+        if (ls[k] !== undefined && ls[k] !== null && ls[k] !== '') {
+          ts[k] = ls[k];
+          mergedSomething = true;
+        }
+      });
+
+      // Restore logs & arrays if legacy has real entries
+      const legacyFood = legacy.foodLogs || legacy.nutritionLogs || legacy.foodHistory;
+      if (legacyFood && typeof legacyFood === 'object' && Object.keys(legacyFood).length > 0) {
+        target.foodLogs = { ...legacyFood, ...(target.foodLogs || {}) };
+        mergedSomething = true;
+      }
+      if (Array.isArray(legacy.customMeals) && legacy.customMeals.length > 0 && target.customMeals.length === 0) {
+        target.customMeals = legacy.customMeals;
+        mergedSomething = true;
+      }
+      if (Array.isArray(legacy.routines) && legacy.routines.length > 0) {
+        target.routines = legacy.routines;
+        mergedSomething = true;
+      }
+      const legacyWorkouts = legacy.workoutHistory || legacy.liftHistory || legacy.completedWorkouts;
+      if (Array.isArray(legacyWorkouts) && legacyWorkouts.length > 0 && target.workoutHistory.length === 0) {
+        target.workoutHistory = legacyWorkouts;
+        mergedSomething = true;
+      }
+      if (legacy.exerciseHistory && typeof legacy.exerciseHistory === 'object' && Object.keys(legacy.exerciseHistory).length > 0) {
+        target.exerciseHistory = { ...legacy.exerciseHistory, ...(target.exerciseHistory || {}) };
+        mergedSomething = true;
+      }
+      const legacyRuns = legacy.runs || legacy.runLogs;
+      if (Array.isArray(legacyRuns) && legacyRuns.length > 0) {
+        const onlyDemoRuns = target.runs.every(r => String(r.id || '').startsWith('run_demo_'));
+        if (onlyDemoRuns || target.runs.length === 0) {
+          target.runs = legacyRuns;
+          mergedSomething = true;
+        }
+      }
+      const legacyWeights = legacy.weights || legacy.weightLogs || legacy.weighIns;
+      if (Array.isArray(legacyWeights) && legacyWeights.length > 0) {
+        const onlyDemoWeights = target.weights.every(w => String(w.id || '').startsWith('w_demo_'));
+        if (onlyDemoWeights || target.weights.length === 0) {
+          target.weights = legacyWeights;
+          mergedSomething = true;
+        }
+      }
+      if (Array.isArray(legacy.ignoredWeightDates) && legacy.ignoredWeightDates.length > 0) {
+        target.ignoredWeightDates = Array.from(new Set([...(target.ignoredWeightDates || []), ...legacy.ignoredWeightDates]));
+        mergedSomething = true;
+      }
+      const legacyPlan = legacy.weeklyPlan || legacy.plan || legacy.schedule;
+      if (legacyPlan && typeof legacyPlan === 'object' && Object.keys(legacyPlan).length > 0) {
+        target.weeklyPlan = { ...legacyPlan, ...(target.weeklyPlan || {}) };
+        mergedSomething = true;
+      }
+      return mergedSomething;
+    }
+
+    function recoverLegacyLocalStorage(targetState) {
+      let recoveredKeys = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (!key || key === STORAGE_KEY) continue;
+          const raw = localStorage.getItem(key);
+          if (!raw || raw.length < 20 || raw[0] !== '{') continue;
+          try {
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') continue;
+            const looksLikeApex = Boolean(
+              parsed.settings || parsed.foodLogs || parsed.runs || parsed.weights ||
+              parsed.routines || parsed.weeklyPlan || parsed.garminToken || parsed.runnaIcsUrl
+            );
+            if (looksLikeApex && mergeLegacyIntoState(targetState, parsed)) {
+              recoveredKeys.push(key);
+            }
+          } catch (e) { /* Ignore non-JSON keys */ }
+        }
+      } catch (e) { /* Ignore storage access issues */ }
+      return recoveredKeys;
+    }
+
+    let legacyRecoveredOnBoot = [];
+
     function loadState() {
+      const def = getDefaultState();
+      let loaded = null;
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          const def = getDefaultState();
           parsed.settings = { ...def.settings, ...(parsed.settings || {}) };
           if (!Array.isArray(parsed.routines)) parsed.routines = def.routines;
           if (!Array.isArray(parsed.workoutHistory)) parsed.workoutHistory = [];
@@ -349,12 +450,23 @@
           if (!parsed.foodLogs) parsed.foodLogs = {};
           if (!parsed.unloggedFoodDays) parsed.unloggedFoodDays = {};
           if (!parsed.exerciseHistory) parsed.exerciseHistory = {};
-          return parsed;
+          loaded = parsed;
         }
       } catch (e) {
         console.warn('Failed to load state, using defaults:', e);
       }
-      return getDefaultState();
+
+      const result = loaded || def;
+      const missingIntegrations = !result.settings.garminToken && !result.settings.runnaIcsUrl;
+      const looksFresh = !loaded || (missingIntegrations && Object.keys(result.foodLogs).length === 0 && result.workoutHistory.length === 0);
+      if (looksFresh) {
+        const keys = recoverLegacyLocalStorage(result);
+        if (keys.length > 0) {
+          legacyRecoveredOnBoot = keys;
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(result)); } catch (e) {}
+        }
+      }
+      return result;
     }
 
     function saveState() {
@@ -3020,6 +3132,27 @@
           if (!silent) showToast('Health Connect works in the installed Android APK', 'info');
           return;
         }
+
+        if (typeof Health.isAvailable === 'function') {
+          const avail = await Health.isAvailable();
+          if (avail && avail.available === false) {
+            if (!silent) showToast('Google Health Connect is not installed on this device', 'warn');
+            return;
+          }
+        }
+
+        // Request Health Connect permissions when triggered manually
+        if (!silent && typeof Health.requestAuthorization === 'function') {
+          await Health.requestAuthorization({ read: ['weight', 'bodyFat'], write: [] });
+          state.settings.healthConnectEnabled = true;
+          saveState();
+        } else if (silent && typeof Health.checkAuthorization === 'function') {
+          const auth = await Health.checkAuthorization({ read: ['weight', 'bodyFat'], write: [] }).catch(() => null);
+          if (auth && Array.isArray(auth.readAuthorized) && auth.readAuthorized.length === 0) {
+            return;
+          }
+        }
+
         const endDate = new Date().toISOString();
         const startDate = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
         const wRes = await Health.readSamples({ dataType: 'weight', startDate, endDate, limit: 100 });
@@ -3028,7 +3161,9 @@
         const bfByDate = {};
         (bfRes.samples || []).forEach(s => {
           const d = (s.startDate || '').slice(0, 10);
-          if (d && Number(s.value) > 0) bfByDate[d] = Number(s.value);
+          let val = Number(s.value);
+          if (val > 0 && val <= 1) val = val * 100;
+          if (d && val > 0) bfByDate[d] = Number(val.toFixed(1));
         });
 
         let added = 0;
@@ -3045,11 +3180,19 @@
             existing.bodyFatPct = bfByDate[d];
           }
         });
+        state.settings.healthConnectEnabled = true;
         saveState();
         renderWeight();
         if (!silent) showToast(`Health Connect synced (${added} new)`);
       } catch (e) {
-        if (!silent) showToast('Health Connect permission needed in Android settings', 'warn');
+        if (!silent) showToast('Health Connect permission needed — tap Connect in Settings', 'warn');
+      }
+    }
+
+    async function connectHealthConnect() {
+      await syncHealthConnectWeights(false);
+      if (!document.getElementById('modal-backdrop').classList.contains('hidden')) {
+        openSettingsModal();
       }
     }
 
@@ -3127,7 +3270,8 @@
         updateBusy = false;
         updateStatusText = '';
         renderUpdateBanner();
-        showToast('OTA update failed — try again', 'warn');
+        const reason = e && e.message ? e.message : 'Unknown error';
+        showToast(`OTA failed: ${reason}`, 'warn');
       }
     }
 
@@ -3199,6 +3343,17 @@
           <!-- Integrations -->
           <div class="space-y-2.5">
             <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Integrations</p>
+            <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-bold text-slate-900 dark:text-white">Google Health Connect</p>
+                <p class="text-[10px] text-slate-500">
+                  ${s.healthConnectEnabled ? 'Connected — syncs RENPHO Weight & Body Fat %' : 'Sync Weight & Body Fat % from RENPHO'}
+                </p>
+              </div>
+              <button type="button" onclick="connectHealthConnect()" class="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold shrink-0">
+                ${s.healthConnectEnabled ? 'Sync Now' : 'Connect'}
+              </button>
+            </div>
             <input id="set-runna" value="${escapeHtml(s.runnaIcsUrl || '')}" placeholder="Runna .ics Calendar URL" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2 text-xs font-semibold" />
             <input id="set-garmin" type="password" value="${escapeHtml(s.garminToken || '')}" placeholder="Garmin Bearer Token" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2 text-xs font-semibold" />
           </div>
@@ -3208,8 +3363,12 @@
           <!-- OTA & Backup Utilities -->
           <div class="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
             <div class="flex items-center justify-between text-[11px] text-slate-500">
-              <span>App Version: <strong>v${escapeHtml(APP_META.version)}</strong></span>
+              <span>App: <strong>v${escapeHtml(APP_META.version)}</strong> (native v${escapeHtml(APP_META.nativeVersion)})</span>
               <button type="button" onclick="checkForAppUpdate(false)" class="font-bold text-emerald-600 dark:text-emerald-400">Check for Updates</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" onclick="runManualLegacyRecovery()" class="py-2 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold">Restore Old Data</button>
+              <button type="button" onclick="openImportBackupModal()" class="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Import JSON</button>
             </div>
             <div class="grid grid-cols-2 gap-2">
               <button type="button" onclick="exportBackupJson()" class="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Copy JSON Backup</button>
@@ -3254,6 +3413,52 @@
       }
     }
 
+    function runManualLegacyRecovery() {
+      const keys = recoverLegacyLocalStorage(state);
+      if (keys.length > 0) {
+        saveState();
+        closeModal();
+        applyTheme();
+        renderCurrentTab();
+        refreshIcons();
+        showToast(`Restored data from ${keys.join(', ')}!`);
+      } else {
+        const allKeys = [];
+        try {
+          for (let i = 0; i < localStorage.length; i++) allKeys.push(localStorage.key(i));
+        } catch (e) {}
+        showToast(`No older keys found (keys: ${allKeys.join(', ') || 'none'})`, 'info');
+      }
+    }
+
+    function openImportBackupModal() {
+      openModal('Import JSON Backup', `
+        <form onsubmit="importBackupJson(event)" class="space-y-3">
+          <p class="text-xs text-slate-500">Paste a previously copied ApexTrack JSON backup below to restore your data.</p>
+          <textarea id="import-json-input" rows="6" required placeholder='{"settings":...}' class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 text-xs font-mono"></textarea>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-500 text-slate-950 text-xs font-extrabold">Import & Restore</button>
+        </form>
+      `);
+    }
+
+    function importBackupJson(e) {
+      e.preventDefault();
+      try {
+        const raw = document.getElementById('import-json-input').value.trim();
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON');
+        mergeLegacyIntoState(state, parsed);
+        saveState();
+        closeModal();
+        applyTheme();
+        renderCurrentTab();
+        refreshIcons();
+        showToast('Backup imported successfully!');
+      } catch (err) {
+        showToast('Invalid JSON backup', 'warn');
+      }
+    }
+
     function handleClearDataClick() {
       const btn = document.getElementById('btn-clear-data');
       if (!clearDataConfirmStep) {
@@ -3285,6 +3490,9 @@
       applyTheme();
       setupNativeHandlers();
       switchTab('home');
+      if (legacyRecoveredOnBoot.length > 0) {
+        setTimeout(() => showToast('Restored your previous ApexTrack data!'), 400);
+      }
       setTimeout(() => checkForAppUpdate(true), 1500);
     };
   </script>
