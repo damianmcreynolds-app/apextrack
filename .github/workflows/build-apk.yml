@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,12 +15,23 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Bundle offline vendor assets & Health Connect privacy policy
+      - name: Bundle offline vendor assets, metadata & Health Connect privacy policy
         run: |
           mkdir -p www/vendor
           curl -sL "https://cdn.tailwindcss.com" -o www/vendor/tailwind.js
           curl -sL "https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" -o www/vendor/lucide.min.js
           curl -sL "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" -o www/vendor/chart.umd.min.js
+
+          # Bake build version & repository metadata into www/ for Instant OTA checks
+          cat << EOF > www/app-meta.js
+          window.APEXTRACK_META = {
+            version: "2.${GITHUB_RUN_NUMBER}",
+            buildNumber: ${GITHUB_RUN_NUMBER},
+            repo: "${GITHUB_REPOSITORY}",
+            nativeVersion: 2
+          };
+          EOF
+
           cat << 'EOF' > www/privacypolicy.html
           <!DOCTYPE html>
           <html lang="en">
@@ -47,17 +61,43 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Capacitor, Health Connect plugin & create Android project
+      - name: Install Capacitor, Health Connect & OTA Updater plugins
         run: |
           if [ -f package.json ]; then npm install; fi
           CAP_VER=$(node -e "const p=require('./package.json'); const v=(p.dependencies&&p.dependencies['@capacitor/core'])||(p.devDependencies&&p.devDependencies['@capacitor/core'])||''; const m=v.match(/\d+/); console.log(m?m[0]:'');" 2>/dev/null || true)
           if [ -n "$CAP_VER" ]; then
-            npm install "@capacitor/app@^${CAP_VER}.0.0" "@capacitor/local-notifications@^${CAP_VER}.0.0" "@capgo/capacitor-health@^${CAP_VER}.0.0" --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health --legacy-peer-deps
+            npm install \
+              "@capacitor/app@^${CAP_VER}.0.0" \
+              "@capacitor/local-notifications@^${CAP_VER}.0.0" \
+              "@capgo/capacitor-health@^${CAP_VER}.0.0" \
+              "@capgo/capacitor-updater@^${CAP_VER}.0.0" \
+              --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health @capgo/capacitor-updater --legacy-peer-deps
           else
-            npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health --legacy-peer-deps
+            npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health @capgo/capacitor-updater --legacy-peer-deps
           fi
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
+
+      - name: Configure Capacitor Updater (self-hosted manual OTA mode)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/assets/capacitor.config.json";
+            if (fs.existsSync(p)) {
+              const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+              cfg.plugins = cfg.plugins || {};
+              cfg.plugins.CapacitorUpdater = {
+                ...(cfg.plugins.CapacitorUpdater || {}),
+                autoUpdate: false,
+                resetWhenUpdate: true
+              };
+              if (!cfg.plugins.CapacitorHttp) {
+                cfg.plugins.CapacitorHttp = { enabled: true };
+              }
+              fs.writeFileSync(p, JSON.stringify(cfg, null, 2));
+              console.log("Configured CapacitorUpdater in manual self-hosted mode.");
+            }
+          '
 
       - name: Configure Android Min SDK 26 & Health Connect permissions
         run: |
@@ -141,7 +181,37 @@ jobs:
           fi
           echo "VERIFIED: APK is signed with your persistent keystore!"
 
-      - name: Upload APK
+      - name: Publish GitHub Release (Instant OTA bundle + APK)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v2.${GITHUB_RUN_NUMBER}"
+          APK_NAME="ApexTrack-v2.${GITHUB_RUN_NUMBER}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          (cd www && zip -r ../www-bundle.zip .)
+
+          cat << EOF > update-manifest.json
+          {
+            "version": "2.${GITHUB_RUN_NUMBER}",
+            "buildNumber": ${GITHUB_RUN_NUMBER},
+            "nativeVersion": 2,
+            "tag": "${TAG}",
+            "otaFile": "www-bundle.zip",
+            "apkFile": "${APK_NAME}",
+            "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          }
+          EOF
+
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" \
+            www-bundle.zip \
+            "$APK_NAME" \
+            update-manifest.json \
+            --title "ApexTrack ${TAG}" \
+            --notes "Automated build ${TAG} (Instant OTA web bundle + signed Android APK)" \
+            --latest
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ApexTrack-v2-APK
