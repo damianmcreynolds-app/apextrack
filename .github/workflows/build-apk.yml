@@ -20,6 +20,7 @@ uses: actions/checkout@v4
       curl -sL "https://cdn.tailwindcss.com" -o www/vendor/tailwind.js
       curl -sL "https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" -o www/vendor/lucide.min.js
       curl -sL "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" -o www/vendor/chart.umd.min.js
+      ls -lh www/vendor
 
   # 3. Install Node.js 22 (required by Capacitor 8)
   - name: Setup Node.js 22
@@ -38,8 +39,8 @@ uses: actions/checkout@v4
   - name: Install Capacitor & create Android project
     run: |
       if [ -f package.json ]; then npm install; fi
-      npm install @capacitor/app @capacitor/local-notifications
-      npx cap add android
+      npm install @capacitor/app @capacitor/local-notifications --legacy-peer-deps
+      if [ ! -d android ]; then npx cap add android; fi
       npx cap sync android
 
   # 6. Auto-increment versionCode & versionName so Android allows in-place Updates
@@ -58,8 +59,7 @@ uses: actions/checkout@v4
     run: |
       mkdir -p ~/.android
       if [ -n "$ANDROID_DEBUG_KEYSTORE" ]; then
-        echo "$ANDROID_DEBUG_KEYSTORE" | base64 -d > ~/.android/debug.keystore
-        cp ~/.android/debug.keystore android/app/debug.keystore
+        echo "$ANDROID_DEBUG_KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
         echo "Restored persistent debug.keystore from GitHub Secrets."
       else
         echo "WARNING: ANDROID_DEBUG_KEYSTORE secret not set; generating temporary keystore."
