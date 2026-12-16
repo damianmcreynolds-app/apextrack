@@ -12,12 +12,28 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Bundle offline vendor assets
+      - name: Bundle offline vendor assets & Health Connect privacy policy
         run: |
           mkdir -p www/vendor
           curl -sL "https://cdn.tailwindcss.com" -o www/vendor/tailwind.js
           curl -sL "https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" -o www/vendor/lucide.min.js
           curl -sL "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" -o www/vendor/chart.umd.min.js
+          cat << 'EOF' > www/privacypolicy.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>ApexTrack Privacy Policy</title>
+          </head>
+          <body style="font-family: sans-serif; padding: 20px; line-height: 1.5; background: #090d16; color: #f8fafc;">
+            <h1>ApexTrack Privacy Policy</h1>
+            <p>ApexTrack is a personal fitness, nutrition, and body composition tracker.</p>
+            <h2>Health Connect Data</h2>
+            <p>ApexTrack reads Weight and Body Fat Percentage records from Android Health Connect solely to display your personal trends on your device. All data stays locally on your phone and is never shared with third parties.</p>
+          </body>
+          </html>
+          EOF
           ls -lh www/vendor
 
       - name: Setup Node.js 22
@@ -31,17 +47,48 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Capacitor & create Android project
+      - name: Install Capacitor, Health Connect plugin & create Android project
         run: |
           if [ -f package.json ]; then npm install; fi
           CAP_VER=$(node -e "const p=require('./package.json'); const v=(p.dependencies&&p.dependencies['@capacitor/core'])||(p.devDependencies&&p.devDependencies['@capacitor/core'])||''; const m=v.match(/\d+/); console.log(m?m[0]:'');" 2>/dev/null || true)
           if [ -n "$CAP_VER" ]; then
-            npm install "@capacitor/app@^${CAP_VER}.0.0" "@capacitor/local-notifications@^${CAP_VER}.0.0" --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications --legacy-peer-deps
+            npm install "@capacitor/app@^${CAP_VER}.0.0" "@capacitor/local-notifications@^${CAP_VER}.0.0" "@capgo/capacitor-health@^${CAP_VER}.0.0" --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health --legacy-peer-deps
           else
-            npm install @capacitor/app @capacitor/local-notifications --legacy-peer-deps
+            npm install @capacitor/app @capacitor/local-notifications @capgo/capacitor-health --legacy-peer-deps
           fi
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
+
+      - name: Configure Android Min SDK 26 & Health Connect permissions
+        run: |
+          if [ -f android/variables.gradle ]; then
+            node -e '
+              const fs = require("fs");
+              let c = fs.readFileSync("android/variables.gradle", "utf8");
+              c = c.replace(/minSdkVersion\s*=\s*(\d+)/, (m, v) => Number(v) < 26 ? "minSdkVersion = 26" : m);
+              fs.writeFileSync("android/variables.gradle", c);
+            '
+          fi
+          if [ -f android/app/src/main/AndroidManifest.xml ]; then
+            node -e '
+              const fs = require("fs");
+              const p = "android/app/src/main/AndroidManifest.xml";
+              let xml = fs.readFileSync(p, "utf8");
+              const perms = [
+                "android.permission.health.READ_WEIGHT",
+                "android.permission.health.READ_BODY_FAT",
+                "android.permission.health.READ_HEALTH_DATA_HISTORY"
+              ];
+              const toAdd = perms
+                .filter(perm => !xml.includes(perm))
+                .map(perm => `    <uses-permission android:name="${perm}" />`)
+                .join("\n");
+              if (toAdd) {
+                xml = xml.replace("<application", `${toAdd}\n\n    <application`);
+                fs.writeFileSync(p, xml);
+              }
+            '
+          fi
 
       - name: Bump Android versionCode & versionName
         run: |
