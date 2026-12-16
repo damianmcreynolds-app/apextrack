@@ -121,8 +121,8 @@
 </head>
 <body class="min-h-screen antialiased selection:bg-emerald-500/30">
 
-  <!-- Toast Container -->
-  <div id="toast-container" class="fixed top-4 left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-md pointer-events-none flex flex-col gap-2"></div>
+  <!-- Toast Container (pushed safely below Android status bar) -->
+  <div id="toast-container" style="top: calc(env(safe-area-inset-top, 24px) + 18px);" class="fixed left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-md pointer-events-none flex flex-col gap-2"></div>
 
   <!-- Top Header -->
   <header class="sticky top-0 z-40 backdrop-blur-xl bg-[#090d16]/90 dark:bg-[#090d16]/90 border-b border-white/5 safe-top">
@@ -197,9 +197,9 @@
        1. APP METADATA & CONSTANTS
     ========================================================================= */
     const APP_META = Object.assign({
-      version: '2.28',
-      semver: '2.28.0',
-      buildNumber: 28,
+      version: '2.31',
+      semver: '2.31.0',
+      buildNumber: 31,
       repo: 'damianmcreynolds-app/apextrack',
       nativeVersion: 3
     }, window.APEXTRACK_META || {});
@@ -294,15 +294,17 @@
           garminToken: '',
           healthConnectLinked: false
         },
-        foodLogs: {},           // { 'YYYY-MM-DD': { breakfast:[], lunch:[], dinner:[], snacks:[], unlogged:false } }
-        customMeals: [],        // [{ id, name, items:[{name, grams, kcal, p, c, f}] }]
-        foodFreq: {},           // { nameLower: { name, count, totalGrams, kcalPer100, pPer100, cPer100, fPer100, lastUsed } }
+        garminAccessToken: '',
+        garminAccessTokenExp: 0,
+        foodLogs: {},
+        customMeals: [],
+        foodFreq: {},
         routines: JSON.parse(JSON.stringify(DEFAULT_ROUTINES)),
-        workoutHistory: [],     // [{ id, date, name, durationSec, totalVolume, setsCount, exercises:[{name, sets:[{weight, reps, done, warmup, est1rm}]}] }]
-        runs: [],               // [{ id, date, title, distanceKm, durationSec, paceSecPerKm, avgHr, calories, source, garminId, splits:[], notes }]
-        schedule: [],           // [{ id, date, type:'run'|'lift', title, tag, distanceKm, completed, source }]
-        weights: [],            // [{ id, date, weightLbs, bodyFat, source }]
-        ignoredWeightDates: [], // ['YYYY-MM-DD']
+        workoutHistory: [],
+        runs: [],
+        schedule: [],
+        weights: [],
+        ignoredWeightDates: [],
         lastAutoSync: 0
       };
     }
@@ -311,22 +313,19 @@
     let activeTab = 'home';
     let selectedPlanDate = todayStr();
     let selectedFoodDate = todayStr();
-    let weightChartMode = 'weight'; // 'weight' | 'bf'
+    let weightChartMode = 'weight';
     let weightChartInstance = null;
     let exerciseChartInstance = null;
 
-    // Active workout state
     let activeWorkout = null;
     let workoutTimerInterval = null;
     let restTimer = { running: false, startedAt: 0, elapsed: 0, interval: null, notified90: false, notified180: false };
 
-    // OTA updater state
     let availableUpdate = null;
     let updateBusy = false;
 
     function todayStr() {
-      const d = new Date();
-      return formatDateLocal(d);
+      return formatDateLocal(new Date());
     }
 
     function formatDateLocal(d) {
@@ -423,7 +422,6 @@
           console.warn('Corrupt state, starting fresh', e);
         }
       } else {
-        // Automatic scan for legacy keys on first launch
         scanAndRestoreLegacyData(true);
       }
       dedupeSchedule();
@@ -543,7 +541,6 @@
       if (dayRuns.length > 0) {
         const totalDist = dayRuns.reduce((sum, r) => sum + (Number(r.distanceKm) || 0), 0);
         const totalGarminKcal = dayRuns.reduce((sum, r) => sum + (Number(r.calories) || 0), 0);
-        // Use Garmin burned calories when available, otherwise ~65 kcal/km
         const kcal = totalGarminKcal > 50 ? Math.round(totalGarminKcal) : Math.round(totalDist * 65);
         return {
           kcal,
@@ -575,7 +572,6 @@
       const fat = Number(s.fat) || 65;
       const baseCarbs = Number(s.carbs) || 220;
 
-      // Extra run fuel goes ~75% to carbs, ~25% to fat
       const extraCarbs = Math.round((bonus.kcal * 0.75) / 4);
       const extraFat = Math.round((bonus.kcal * 0.25) / 9);
 
@@ -621,7 +617,7 @@
         }
       }
       return {
-        balance: targetSum - eatenSum, // positive = under target (banked)
+        balance: targetSum - eatenSum,
         loggedDays,
         unloggedDays,
         avgKcal: loggedDays > 0 ? Math.round(eatenSum / loggedDays) : 0
@@ -629,7 +625,6 @@
     }
 
     function calculateAdaptiveTDEE() {
-      // Need at least 7 logged food days and 2 weight points spanning >= 6 days
       const sortedWeights = [...state.weights].filter(w => w.weightLbs > 0).sort((a, b) => a.date.localeCompare(b.date));
       if (sortedWeights.length < 2) return null;
 
@@ -913,6 +908,28 @@
       return { ok: res.ok, status: res.status, data, text };
     }
 
+    async function nativeHttpPost(url, headers = {}, data = undefined) {
+      const cap = getCap();
+      if (cap && cap.Plugins && cap.Plugins.CapacitorHttp) {
+        const opts = { url, headers };
+        if (data !== undefined) opts.data = data;
+        const res = await cap.Plugins.CapacitorHttp.post(opts);
+        return {
+          ok: res.status >= 200 && res.status < 300,
+          status: res.status,
+          data: res.data,
+          text: typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
+        };
+      }
+      const opts = { method: 'POST', headers };
+      if (data !== undefined) opts.body = typeof data === 'string' ? data : JSON.stringify(data);
+      const res = await fetch(url, opts);
+      const text = await res.text();
+      let parsed = text;
+      try { parsed = JSON.parse(text); } catch (_) {}
+      return { ok: res.ok, status: res.status, data: parsed, text };
+    }
+
     /* =========================================================================
        8. ZERO-REDIRECT INSTANT OTA UPDATER
     ========================================================================= */
@@ -926,7 +943,6 @@
         if (res.ok && res.data) {
           manifest = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
         } else {
-          // Fallback to GitHub Releases API
           const apiRes = await nativeHttpGet(`https://api.github.com/repos/${APP_META.repo}/releases/latest`, {
             'Accept': 'application/vnd.github+json'
           });
@@ -960,7 +976,6 @@
             tag: manifest.tag,
             needsApk: remoteNative > localNative,
             otaUrl: directOtaUrl,
-            checksum: manifest.checksum || '',
             apkUrl: `https://github.com/${APP_META.repo}/releases/download/${manifest.tag}/${manifest.apkFile}`
           };
           renderOtaBanner();
@@ -1029,13 +1044,11 @@
       renderOtaBanner();
       try {
         showToast(`Downloading v${availableUpdate.version}...`, 'info');
-        const downloadOpts = {
+        const bundle = await Updater.download({
           url: availableUpdate.otaUrl,
           version: String(availableUpdate.semver || `${availableUpdate.version}.0`)
-        };
-        if (availableUpdate.checksum) downloadOpts.checksum = availableUpdate.checksum;
-        const bundle = await Updater.download(downloadOpts);
-        await Updater.set({ id: bundle.id });
+        });
+        await Updater.set(bundle);
       } catch (e) {
         const errMsg = (e && (e.message || e.errorMessage)) ? String(e.message || e.errorMessage) : String(e || 'Unknown error');
         updateBusy = false;
@@ -1046,63 +1059,122 @@
     }
 
     /* =========================================================================
-       9. INTEGRATIONS: GARMIN, RUNNA, GOOGLE HEALTH CONNECT
+       9. INTEGRATIONS: GARMIN PERSONAL API (1-YR KEY), RUNNA, HEALTH CONNECT
     ========================================================================= */
-    function cleanGarminToken(raw) {
+    const GARMIN_PERSONAL_HOST = 'https://personal.connectapi.garmin.com';
+    const GARMIN_TOKEN_URL = `${GARMIN_PERSONAL_HOST}/personalapitoken-service/personal-api/personal-api-key/token`;
+
+    function cleanGarminKey(raw) {
       return String(raw || '')
-        .replace(/^Bearer\s+/i, '')
+        .replace(/^(ApiKey|Bearer)\s+/i, '')
         .replace(/[\r\n\s]+/g, '')
         .trim();
     }
 
-    function garminHeaders(token) {
-      return {
-        'Authorization': `Bearer ${token}`,
-        'DI-Backend': 'connectapi.garmin.com',
-        'Accept': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
-      };
+    async function getGarminPersonalAccessToken(forceRefresh = false) {
+      const apiKey = cleanGarminKey(state.settings.garminToken);
+      if (!apiKey) return { token: '', error: 'Missing Garmin Personal API key' };
+
+      if (!forceRefresh && state.garminAccessToken && (state.garminAccessTokenExp || 0) > Date.now() + 60000) {
+        return { token: state.garminAccessToken, error: null };
+      }
+
+      try {
+        const res = await nativeHttpPost(GARMIN_TOKEN_URL, {
+          'Authorization': `ApiKey ${apiKey}`,
+          'Accept': '*/*'
+        });
+
+        if (res.ok) {
+          let accessToken = '';
+          let expiresInSec = 23 * 3600;
+          if (res.data && typeof res.data === 'object') {
+            accessToken = res.data.access_token || res.data.accessToken || res.data.token || res.data.jwt || '';
+            if (res.data.expires_in) expiresInSec = Number(res.data.expires_in);
+            else if (res.data.expiresIn) expiresInSec = Number(res.data.expiresIn);
+          } else if (typeof res.text === 'string' && res.text.trim()) {
+            const raw = res.text.trim().replace(/^"|"$/g, '');
+            if (raw.startsWith('{')) {
+              try {
+                const j = JSON.parse(raw);
+                accessToken = j.access_token || j.accessToken || j.token || '';
+                if (j.expires_in) expiresInSec = Number(j.expires_in);
+              } catch (_) {}
+            } else {
+              accessToken = raw;
+            }
+          }
+
+          if (accessToken) {
+            state.garminAccessToken = accessToken;
+            state.garminAccessTokenExp = Date.now() + Math.max(300, expiresInSec - 300) * 1000;
+            saveState();
+            return { token: accessToken, error: null };
+          }
+        }
+        return { token: '', error: `Garmin Personal API exchange failed (HTTP ${res.status})` };
+      } catch (e) {
+        return { token: '', error: e.message || 'Network error during Garmin token exchange' };
+      }
+    }
+
+    async function garminPersonalGet(path, allowRetry = true) {
+      const auth = await getGarminPersonalAccessToken(false);
+      if (!auth.token) return { ok: false, status: 401, data: null, error: auth.error };
+
+      const url = `${GARMIN_PERSONAL_HOST}${path}`;
+      let res = await nativeHttpGet(url, {
+        'Authorization': `Bearer ${auth.token}`,
+        'Accept': 'application/json'
+      });
+
+      if (res.status === 406) {
+        res = await nativeHttpGet(url, {
+          'Authorization': `Bearer ${auth.token}`,
+          'Accept': '*/*'
+        });
+      }
+
+      if (res.status === 401 && allowRetry) {
+        const refreshed = await getGarminPersonalAccessToken(true);
+        if (refreshed.token) {
+          res = await nativeHttpGet(url, {
+            'Authorization': `Bearer ${refreshed.token}`,
+            'Accept': 'application/json'
+          });
+        }
+      }
+
+      return res;
     }
 
     async function syncGarminRuns(silent = false) {
-      const token = cleanGarminToken(state.settings.garminToken);
-      if (!token) {
-        if (!silent) showToast('Add your Garmin Bearer token in Settings first', 'warn');
+      const apiKey = cleanGarminKey(state.settings.garminToken);
+      if (!apiKey) {
+        if (!silent) showToast('Add your Garmin Personal API key in Settings first', 'warn');
         return false;
       }
 
-      const endpoints = [
-        'https://connectapi.garmin.com/activitylist-service/activities/search/activities?limit=25&start=0',
-        'https://connect.garmin.com/gc-api/activitylist-service/activities/search/activities?limit=25&start=0'
-      ];
-
-      let lastStatus = 0;
+      const res = await garminPersonalGet('/activitylist-service/activities/search/activities?start=0&limit=25');
       let activities = null;
-      for (const url of endpoints) {
-        try {
-          const res = await nativeHttpGet(url, garminHeaders(token));
-          lastStatus = res.status;
-          if (res.ok && Array.isArray(res.data)) {
-            activities = res.data;
-            break;
-          }
-        } catch (_) {}
+      if (res.ok && res.data) {
+        if (Array.isArray(res.data)) activities = res.data;
+        else if (Array.isArray(res.data.activities)) activities = res.data.activities;
+        else if (Array.isArray(res.data.activityList)) activities = res.data.activityList;
       }
 
       if (!activities) {
         if (!silent) {
-          const hint = lastStatus === 401 || lastStatus === 403
-            ? `Garmin token expired (HTTP ${lastStatus}) — paste a fresh token`
-            : `Garmin sync failed (HTTP ${lastStatus || 'Network'})`;
-          showToast(hint, 'warn');
+          const msg = res.error || `Garmin sync failed (HTTP ${res.status || 'Network'})`;
+          showToast(msg, 'warn');
         }
         return false;
       }
 
       let added = 0;
       for (const act of activities) {
-        const typeKey = (act.activityType && act.activityType.typeKey) || '';
-        if (!typeKey.toLowerCase().includes('running') && !typeKey.toLowerCase().includes('treadmill')) continue;
+        const typeKey = (act.activityType && act.activityType.typeKey) || act.activityTypeKey || '';
+        if (typeKey && !typeKey.toLowerCase().includes('running') && !typeKey.toLowerCase().includes('treadmill')) continue;
 
         const gId = String(act.activityId);
         const distKm = Number(((act.distance || 0) / 1000).toFixed(2));
@@ -1145,37 +1217,27 @@
     }
 
     async function fetchGarminSplitsForRun(run) {
-      if (!run || !run.garminId) return;
-      const token = cleanGarminToken(state.settings.garminToken);
-      if (!token) return;
-
-      const urls = [
-        `https://connectapi.garmin.com/activity-service/activity/${run.garminId}/splits`,
-        `https://connect.garmin.com/gc-api/activity-service/activity/${run.garminId}/splits`
-      ];
-
-      for (const url of urls) {
-        try {
-          const res = await nativeHttpGet(url, garminHeaders(token));
-          if (res.ok && res.data) {
-            const laps = res.data.lapDTOs || res.data.splitSummaries || [];
-            if (Array.isArray(laps) && laps.length > 0) {
-              run.splits = laps.map((lap, idx) => {
-                const km = (lap.distance || 1000) / 1000;
-                const dur = lap.duration || lap.elapsedDuration || 0;
-                return {
-                  km: idx + 1,
-                  distanceKm: Number(km.toFixed(2)),
-                  paceSec: km > 0 ? Math.round(dur / km) : 0,
-                  avgHr: lap.averageHR ? Math.round(lap.averageHR) : 0
-                };
-              });
-              saveState();
-              return run.splits;
-            }
+      if (!run || !run.garminId) return null;
+      try {
+        const res = await garminPersonalGet(`/activity-service/activity/${run.garminId}/splits`);
+        if (res.ok && res.data) {
+          const laps = res.data.lapDTOs || res.data.splitSummaries || [];
+          if (Array.isArray(laps) && laps.length > 0) {
+            run.splits = laps.map((lap, idx) => {
+              const km = (lap.distance || 1000) / 1000;
+              const dur = lap.duration || lap.elapsedDuration || 0;
+              return {
+                km: idx + 1,
+                distanceKm: Number(km.toFixed(2)),
+                paceSec: km > 0 ? Math.round(dur / km) : 0,
+                avgHr: lap.averageHR ? Math.round(lap.averageHR) : 0
+              };
+            });
+            saveState();
+            return run.splits;
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
       return null;
     }
 
@@ -1189,7 +1251,6 @@
         const res = await nativeHttpGet(url);
         if (!res.ok || !res.text) throw new Error(`HTTP ${res.status}`);
 
-        // Unfold RFC5545 folded lines
         const rawText = res.text.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
         const events = rawText.split('BEGIN:VEVENT').slice(1);
         let imported = 0;
@@ -1264,7 +1325,7 @@
         for (const s of (bfRes.samples || bfRes.resultData || [])) {
           const d = (s.startDate || s.endDate || '').slice(0, 10);
           let val = Number(s.value || s.quantity || 0);
-          if (val > 0 && val <= 1) val = val * 100; // handle 0.18 -> 18%
+          if (val > 0 && val <= 1) val = val * 100;
           if (d && val > 2 && val < 65) bfByDate[d] = Number(val.toFixed(1));
         }
 
@@ -1274,7 +1335,6 @@
           if (!d || state.ignoredWeightDates.includes(d)) continue;
           let kg = Number(s.value || s.quantity || 0);
           if (kg <= 0) continue;
-          // Health Connect returns kg; convert to lbs for canonical storage
           const lbs = Number((kg * 2.20462262).toFixed(1));
           const existing = state.weights.find(w => w.date === d);
           if (existing) {
@@ -1329,7 +1389,6 @@
       const Scanner = cap && cap.Plugins && (cap.Plugins.BarcodeScanner || cap.Plugins.MLKitBarcodeScanner);
 
       if (!Scanner) {
-        // Browser preview fallback: in-app modal to test barcode lookup
         openModal('Test Barcode Lookup', `
           <div class="space-y-3">
             <p class="text-xs text-slate-400">The native camera scanner runs inside your Android APK. Enter a UK barcode below to test OpenFoodFacts lookup in Preview:</p>
@@ -1406,7 +1465,7 @@
     function getWeekDates(anchorStr) {
       const [y, m, d] = anchorStr.split('-').map(Number);
       const dt = new Date(y, m - 1, d);
-      const day = dt.getDay(); // 0=Sun..6=Sat
+      const day = dt.getDay();
       const diffToMon = day === 0 ? -6 : 1 - day;
       dt.setDate(dt.getDate() + diffToMon);
       const list = [];
@@ -1429,7 +1488,6 @@
       const dayLetters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
       const selectedItems = state.schedule.filter(i => i.date === selectedPlanDate);
 
-      // Weekly stats
       const weekStart = weekDates[0];
       const weekEnd = weekDates[6];
       const kmThisWk = state.runs
@@ -2660,7 +2718,7 @@
         if (container) {
           container.innerHTML = fetched && fetched.length > 0
             ? renderSplitsHtml(fetched)
-            : `<div class="text-xs text-slate-400 text-center py-3">Splits unavailable (check Garmin token in Settings).</div>`;
+            : `<div class="text-xs text-slate-400 text-center py-3">Splits unavailable for this activity.</div>`;
         }
       }
     }
@@ -2943,15 +3001,15 @@
         <div class="grid grid-cols-3 gap-2.5">
           <div>
             <label class="text-[11px] font-bold uppercase text-emerald-400">Protein (g)</label>
-            <input id="set-p" type="number" value="${s.protein}" class="input-field w-full mt-1 px-3 py-2.5 rounded-xl text-sm font-bold" />
+            <input id="set-p" type="number" value="${s.protein}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm font-bold" />
           </div>
           <div>
             <label class="text-[11px] font-bold uppercase text-cyan-400">Carbs (g)</label>
-            <input id="set-c" type="number" value="${s.carbs}" class="input-field w-full mt-1 px-3 py-2.5 rounded-xl text-sm font-bold" />
+            <input id="set-c" type="number" value="${s.carbs}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm font-bold" />
           </div>
           <div>
             <label class="text-[11px] font-bold uppercase text-amber-400">Fat (g)</label>
-            <input id="set-f" type="number" value="${s.fat}" class="input-field w-full mt-1 px-3 py-2.5 rounded-xl text-sm font-bold" />
+            <input id="set-f" type="number" value="${s.fat}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm font-bold" />
           </div>
         </div>
 
@@ -3007,9 +3065,9 @@
             </button>
           </div>
 
-          <!-- Garmin Bearer Token -->
+          <!-- Garmin 1-Year Personal API Key -->
           <div class="flex gap-2">
-            <input id="set-garmin" type="password" value="${escapeHtml(s.garminToken || '')}" placeholder="Garmin Bearer Token"
+            <input id="set-garmin" type="password" value="${escapeHtml(s.garminToken || '')}" placeholder="Garmin Personal API Key (1-Year)"
               class="input-field flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-xs" />
             <button onclick="saveSettingsFromModal(true); syncGarminRuns(false)"
               class="px-3.5 py-2.5 rounded-xl bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-xs font-bold shrink-0">
@@ -3050,7 +3108,12 @@
       s.gymWeightUnit = document.getElementById('set-gym-unit').value;
       s.distanceScaledFueling = Boolean(document.getElementById('set-scaled-fuel').checked);
       s.runnaUrl = (document.getElementById('set-runna').value || '').trim();
-      s.garminToken = cleanGarminToken(document.getElementById('set-garmin').value);
+      const newKey = cleanGarminKey(document.getElementById('set-garmin').value);
+      if (newKey !== s.garminToken) {
+        s.garminToken = newKey;
+        state.garminAccessToken = '';
+        state.garminAccessTokenExp = 0;
+      }
 
       saveState();
       if (!keepOpen) {
@@ -3134,13 +3197,11 @@
       loadState();
       renderAll();
 
-      // Notify CapacitorUpdater that the current bundle booted cleanly (prevents rollback)
       const cap = getCap();
       if (cap && cap.Plugins && cap.Plugins.CapacitorUpdater && cap.Plugins.CapacitorUpdater.notifyAppReady) {
         cap.Plugins.CapacitorUpdater.notifyAppReady().catch(() => {});
       }
 
-      // Android hardware back button handling
       if (cap && cap.Plugins && cap.Plugins.App && cap.Plugins.App.addListener) {
         cap.Plugins.App.addListener('backButton', () => {
           const modal = document.getElementById('modal-root');
@@ -3154,10 +3215,8 @@
         });
       }
 
-      // Check for OTA updates silently after boot
       setTimeout(() => checkForOtaUpdates(false), 1800);
 
-      // Auto-sync integrations if > 30 mins since last sync
       if (Date.now() - (state.lastAutoSync || 0) > 30 * 60 * 1000) {
         setTimeout(() => syncAllIntegrations(true), 2500);
       }
