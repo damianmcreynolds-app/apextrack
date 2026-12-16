@@ -26,6 +26,7 @@ jobs:
           cat << EOF > www/app-meta.js
           window.APEXTRACK_META = {
             version: "2.${GITHUB_RUN_NUMBER}",
+            semver: "2.${GITHUB_RUN_NUMBER}.0",
             buildNumber: ${GITHUB_RUN_NUMBER},
             repo: "${GITHUB_REPOSITORY}",
             nativeVersion: 3
@@ -191,18 +192,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v2.${GITHUB_RUN_NUMBER}"
+          SEMVER="2.${GITHUB_RUN_NUMBER}.0"
           APK_NAME="ApexTrack-v2.${GITHUB_RUN_NUMBER}.apk"
+          ZIP_NAME="bundle-${SEMVER}.zip"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
-          (cd www && zip -r ../www-bundle.zip .)
+          (cd www && zip -r "../${ZIP_NAME}" .)
+          OTA_SHA=$(sha256sum "${ZIP_NAME}" | awk '{print $1}')
 
           cat << EOF > update-manifest.json
           {
             "version": "2.${GITHUB_RUN_NUMBER}",
+            "semver": "${SEMVER}",
             "buildNumber": ${GITHUB_RUN_NUMBER},
             "nativeVersion": 3,
             "tag": "${TAG}",
-            "otaFile": "www-bundle.zip",
-            "otaUrl": "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ota-bundles/www-bundle.zip?v=${GITHUB_RUN_NUMBER}",
+            "otaFile": "${ZIP_NAME}",
+            "otaUrl": "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ota-bundles/${ZIP_NAME}",
+            "checksum": "${OTA_SHA}",
             "apkFile": "${APK_NAME}",
             "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
@@ -211,19 +217,19 @@ jobs:
           # Push zero-redirect OTA files to an orphan branch (never triggers main builds)
           rm -rf /tmp/ota-stage
           mkdir -p /tmp/ota-stage
-          cp www-bundle.zip update-manifest.json /tmp/ota-stage/
+          cp "${ZIP_NAME}" update-manifest.json /tmp/ota-stage/
           cd /tmp/ota-stage
           git init -b ota-bundles
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add www-bundle.zip update-manifest.json
+          git add "${ZIP_NAME}" update-manifest.json
           git commit -m "OTA bundle ${TAG}"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ota-bundles
           cd "${GITHUB_WORKSPACE}"
 
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" \
-            www-bundle.zip \
+            "${ZIP_NAME}" \
             "$APK_NAME" \
             update-manifest.json \
             --title "ApexTrack ${TAG}" \
