@@ -170,7 +170,7 @@
       version: '2.0',
       buildNumber: 0,
       repo: '',
-      nativeVersion: 2
+      nativeVersion: 3
     };
 
     const QUICK_STAPLES = [
@@ -599,7 +599,7 @@
         el.style.opacity = '0';
         el.style.transform = 'translateY(-8px)';
         setTimeout(() => el.remove(), 250);
-      }, 2400);
+      }, 2600);
     }
 
     function openModal(title, bodyHtml) {
@@ -1121,7 +1121,7 @@
             ${selectedActs.length === 0
               ? `<p class="text-xs text-slate-400 text-center py-2">Rest day — nothing scheduled for ${formatShortDate(selectedPlanDayISO)}.</p>`
               : selectedActs.map(act => `
-                  <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-3 py-2.5">
+                  <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950 border ${act.done ? 'border-emerald-500/35' : 'border-slate-200/80 dark:border-slate-800'} rounded-2xl px-3 py-2.5">
                     <button onclick="togglePlanItemDone('${selectedPlanDayISO}', '${act.id}')" class="flex items-center gap-2.5 min-w-0 text-left flex-1">
                       <span class="w-5 h-5 rounded-lg border-2 flex items-center justify-center shrink-0 ${
                         act.done ? 'bg-emerald-500 border-emerald-500 text-slate-950' : 'border-slate-300 dark:border-slate-700'
@@ -1129,9 +1129,9 @@
                         ${act.done ? `<i data-lucide="check" class="w-3 h-3 stroke-[3]"></i>` : ''}
                       </span>
                       <div class="min-w-0">
-                        <p class="text-xs font-bold truncate ${act.done ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white'}">${escapeHtml(act.title)}</p>
+                        <p class="text-xs font-bold truncate ${act.done ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-900 dark:text-white'}">${escapeHtml(act.title)}</p>
                         <p class="text-[10px] font-semibold ${act.type === 'run' ? 'text-cyan-600 dark:text-cyan-400' : 'text-amber-600 dark:text-amber-400'}">
-                          ${act.type === 'run' ? (act.runCategory || 'Run') : 'Strength'}
+                          ${act.type === 'run' ? (act.runCategory || 'Run') : 'Strength'}${act.done ? ' • Completed' : ''}
                         </p>
                       </div>
                     </button>
@@ -1238,7 +1238,7 @@
     }
 
     /* ==========================================================================
-       2. FOOD TAB (#1 DAY SWITCHER & COPY PREV, #2 PERSONAL RECENTS, #4 TDEE, #5 BANKING)
+       2. FOOD TAB (#1 DAY SWITCHER, #2 PERSONAL RECENTS, #3 BARCODE SCANNER, #4 TDEE, #5 BANKING)
        ========================================================================== */
     function renderFood() {
       const dateISO = selectedFoodDateISO || getTodayISO();
@@ -1267,22 +1267,29 @@
       const prevDayLogs = state.foodLogs[prevISO] || [];
 
       const html = `
-        <!-- Food Day Switcher -->
-        <div class="flex items-center justify-between bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-2.5 py-2 shadow-sm">
-          <button onclick="shiftFoodDate(-1)" class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition">
-            <i data-lucide="chevron-left" class="w-4 h-4"></i>
-          </button>
-          <div class="text-center">
-            <p class="text-xs font-extrabold text-slate-900 dark:text-white">
-              ${isToday ? 'Today' : (dateISO === addDaysISO(todayISO, -1) ? 'Yesterday' : formatShortDate(dateISO))}
-            </p>
-            ${!isToday
-              ? `<button onclick="jumpFoodToToday()" class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">Jump to Today</button>`
-              : `<p class="text-[10px] text-slate-500">${formatShortDate(dateISO)}</p>`
-            }
+        <!-- Food Day Switcher + Quick Barcode Scan -->
+        <div class="flex items-center gap-2">
+          <div class="flex-1 flex items-center justify-between bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-2.5 py-2 shadow-sm">
+            <button onclick="shiftFoodDate(-1)" class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition">
+              <i data-lucide="chevron-left" class="w-4 h-4"></i>
+            </button>
+            <div class="text-center">
+              <p class="text-xs font-extrabold text-slate-900 dark:text-white">
+                ${isToday ? 'Today' : (dateISO === addDaysISO(todayISO, -1) ? 'Yesterday' : formatShortDate(dateISO))}
+              </p>
+              ${!isToday
+                ? `<button onclick="jumpFoodToToday()" class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">Jump to Today</button>`
+                : `<p class="text-[10px] text-slate-500">${formatShortDate(dateISO)}</p>`
+              }
+            </div>
+            <button onclick="shiftFoodDate(1)" ${isToday ? 'disabled' : ''} class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition ${isToday ? 'opacity-35' : ''}">
+              <i data-lucide="chevron-right" class="w-4 h-4"></i>
+            </button>
           </div>
-          <button onclick="shiftFoodDate(1)" ${isToday ? 'disabled' : ''} class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 active:scale-95 transition ${isToday ? 'opacity-35' : ''}">
-            <i data-lucide="chevron-right" class="w-4 h-4"></i>
+          <button onclick="scanFoodBarcode('${modalTargetMeal}')" title="Scan Barcode"
+            class="h-12 px-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition shrink-0">
+            <i data-lucide="scan-barcode" class="w-4 h-4 stroke-[2.5]"></i>
+            <span>Scan</span>
           </button>
         </div>
 
@@ -1435,6 +1442,9 @@
                         Copy Prev
                       </button>
                     ` : ''}
+                    <button onclick="scanFoodBarcode('${meal}')" title="Scan barcode to ${meal}" class="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-emerald-500 transition">
+                      <i data-lucide="scan-barcode" class="w-4 h-4"></i>
+                    </button>
                     <button onclick="openAddFoodModal('${meal}')" class="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-xs font-bold transition">
                       + Add
                     </button>
@@ -1620,6 +1630,83 @@
       renderAddFoodModalContent();
     }
 
+    async function scanFoodBarcode(meal) {
+      if (meal) modalTargetMeal = meal;
+      const BarcodeScanner = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.BarcodeScanner;
+      if (!BarcodeScanner) {
+        showToast('Camera scanner requires the Android APK', 'info');
+        openAddFoodModal(modalTargetMeal);
+        return;
+      }
+
+      try {
+        if (typeof BarcodeScanner.isGoogleBarcodeScannerModuleAvailable === 'function') {
+          const mod = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
+          if (mod && mod.available === false && typeof BarcodeScanner.installGoogleBarcodeScannerModule === 'function') {
+            showToast('Installing Google barcode scanner module...', 'info');
+            await BarcodeScanner.installGoogleBarcodeScannerModule();
+            showToast('Scanner ready — tap Scan again!', 'info');
+            return;
+          }
+        }
+
+        if (typeof BarcodeScanner.requestPermissions === 'function') {
+          const perm = await BarcodeScanner.requestPermissions();
+          if (perm && perm.camera && perm.camera !== 'granted' && perm.camera !== 'limited') {
+            showToast('Camera permission needed to scan barcodes', 'warn');
+            return;
+          }
+        }
+
+        const result = await BarcodeScanner.scan();
+        const first = result && Array.isArray(result.barcodes) && result.barcodes[0];
+        const code = first && (first.rawValue || first.displayValue);
+        if (!code) {
+          showToast('No barcode detected', 'info');
+          return;
+        }
+
+        foodSearchQuery = String(code).trim();
+        foodModalTab = 'search';
+        foodSearchLoading = true;
+        foodSearchResults = [];
+        renderAddFoodModalContent();
+
+        const url = `https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(foodSearchQuery)}.json`;
+        const res = await nativeHttpRequest({ method: 'GET', url });
+        const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+
+        if (data && data.status === 1 && data.product) {
+          const p = data.product;
+          const n = p.nutriments || {};
+          const defaultGrams = parseFloat(p.serving_quantity) || 100;
+          pendingFoodItem = {
+            name: p.product_name || p.product_name_en || `Item ${foodSearchQuery}`,
+            brand: p.brands || 'Scanned',
+            kcal: Number(n['energy-kcal_100g'] || n['energy-kcal'] || 0),
+            p: Number(n.proteins_100g || 0),
+            c: Number(n.carbohydrates_100g || 0),
+            f: Number(n.fat_100g || 0),
+            defaultGrams: Math.round(defaultGrams)
+          };
+          foodSearchLoading = false;
+          foodModalTab = 'serving';
+          renderAddFoodModalContent();
+          showToast(`Found: ${pendingFoodItem.name}`);
+        } else {
+          foodSearchLoading = false;
+          renderAddFoodModalContent();
+          showToast(`Barcode ${foodSearchQuery} not in OpenFoodFacts — use Quick Add`, 'warn');
+        }
+      } catch (err) {
+        foodSearchLoading = false;
+        const msg = String((err && err.message) || err || '');
+        if (!msg.toLowerCase().includes('cancel')) {
+          showToast('Scan failed — try again or search by name', 'warn');
+        }
+      }
+    }
+
     function renderAddFoodModalContent() {
       if (foodModalTab === 'serving' && pendingFoodItem) {
         const defG = pendingFoodItem.defaultGrams || 100;
@@ -1651,8 +1738,11 @@
 
           ${foodModalTab === 'search' ? `
             <form onsubmit="searchOpenFoodFacts(event)" class="flex gap-2">
-              <input id="food-search-input" value="${escapeHtml(foodSearchQuery)}" placeholder="Search UK foods or barcode..." class="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 text-xs font-semibold" />
-              <button type="submit" class="px-4 py-2.5 rounded-2xl bg-emerald-500 text-slate-950 text-xs font-extrabold shrink-0">Search</button>
+              <input id="food-search-input" value="${escapeHtml(foodSearchQuery)}" placeholder="Search UK foods or barcode..." class="flex-1 min-w-0 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 text-xs font-semibold" />
+              <button type="button" onclick="scanFoodBarcode('${modalTargetMeal}')" title="Scan Barcode" class="px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0">
+                <i data-lucide="scan-barcode" class="w-4 h-4"></i>
+              </button>
+              <button type="submit" class="px-3.5 py-2.5 rounded-2xl bg-emerald-500 text-slate-950 text-xs font-extrabold shrink-0">Go</button>
             </form>
             ${foodSearchLoading
               ? `<p class="text-xs text-slate-500 text-center py-4">Searching OpenFoodFacts UK...</p>`
@@ -1665,7 +1755,7 @@
                       </button>
                     `).join('')}
                   </div>`
-                : `<p class="text-xs text-slate-400 text-center py-3">Type a UK supermarket product (e.g. "Tesco Greek Yogurt") or a barcode number.</p>`
+                : `<p class="text-xs text-slate-400 text-center py-3">Scan a barcode or search a UK supermarket item (e.g. "Tesco Greek Yogurt").</p>`
             }
           ` : `
             <form onsubmit="saveCustomFood(event)" class="space-y-3">
@@ -3009,7 +3099,7 @@
     }
 
     /* ==========================================================================
-       6. INTEGRATIONS (GARMIN, RUNNA .ICS, HEALTH CONNECT) & INSTANT OTA UPDATER
+       6. INTEGRATIONS (GARMIN, RUNNA .ICS, HEALTH CONNECT) & ZERO-REDIRECT OTA UPDATER
        ========================================================================== */
     function reconcileCompletedPlanItems() {
       let changed = false;
@@ -3239,7 +3329,7 @@
     }
 
     /* ==========================================================================
-       INSTANT OTA UPDATER
+       ZERO-REDIRECT INSTANT OTA UPDATER
        ========================================================================== */
     function renderOtaBanner() {
       const banner = document.getElementById('ota-banner');
@@ -3271,35 +3361,28 @@
       }
       try {
         let manifest = null;
-        const directUrl = `https://github.com/${APP_META.repo}/releases/latest/download/update-manifest.json?t=${Date.now()}`;
+        // 1. Primary: Zero-redirect raw GitHub ota-bundles branch (200 OK direct)
+        const rawManifestUrl = `https://raw.githubusercontent.com/${APP_META.repo}/ota-bundles/update-manifest.json?t=${Date.now()}`;
         try {
-          const res = await nativeHttpRequest({ method: 'GET', url: directUrl, headers: { Accept: 'application/json' } });
-          if (res.ok && res.data) {
-            manifest = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+          const rRes = await nativeHttpRequest({ method: 'GET', url: rawManifestUrl, headers: { Accept: 'application/json' } });
+          if (rRes.ok && rRes.data) {
+            manifest = typeof rRes.data === 'string' ? JSON.parse(rRes.data) : rRes.data;
           }
-        } catch (e) { /* Fallback to GitHub API */ }
+        } catch (e) { /* Fallback to GitHub Releases */ }
 
+        // 2. Fallback: GitHub Releases latest
         if (!manifest || !manifest.buildNumber) {
-          const apiUrl = `https://api.github.com/repos/${APP_META.repo}/releases/latest`;
-          const apiRes = await nativeHttpRequest({
-            method: 'GET',
-            url: apiUrl,
-            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ApexTrack-App' }
-          });
-          if (apiRes.ok && apiRes.data) {
-            const rel = typeof apiRes.data === 'string' ? JSON.parse(apiRes.data) : apiRes.data;
-            const asset = (rel.assets || []).find(a => a.name === 'update-manifest.json');
-            if (asset && asset.browser_download_url) {
-              const mRes = await nativeHttpRequest({ method: 'GET', url: asset.browser_download_url });
-              if (mRes.ok && mRes.data) {
-                manifest = typeof mRes.data === 'string' ? JSON.parse(mRes.data) : mRes.data;
-              }
+          const directUrl = `https://github.com/${APP_META.repo}/releases/latest/download/update-manifest.json?t=${Date.now()}`;
+          try {
+            const res = await nativeHttpRequest({ method: 'GET', url: directUrl, headers: { Accept: 'application/json' } });
+            if (res.ok && res.data) {
+              manifest = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
             }
-          }
+          } catch (e) { /* Ignore */ }
         }
 
         if (!manifest || !manifest.buildNumber) {
-          if (!silent) showToast('Could not reach GitHub Releases', 'warn');
+          if (!silent) showToast('Could not reach update server', 'warn');
           return;
         }
 
@@ -3309,12 +3392,13 @@
         const localNative = Number(APP_META.nativeVersion) || 1;
 
         if (remoteBuild > localBuild) {
+          const directOtaUrl = manifest.otaUrl || `https://raw.githubusercontent.com/${APP_META.repo}/ota-bundles/${manifest.otaFile || 'www-bundle.zip'}?v=${remoteBuild}`;
           availableUpdate = {
             version: manifest.version,
             buildNumber: remoteBuild,
             tag: manifest.tag,
             needsApk: remoteNative > localNative,
-            otaUrl: `https://github.com/${APP_META.repo}/releases/download/${manifest.tag}/${manifest.otaFile || 'www-bundle.zip'}`,
+            otaUrl: directOtaUrl,
             apkUrl: `https://github.com/${APP_META.repo}/releases/download/${manifest.tag}/${manifest.apkFile}`
           };
           updateBannerDismissed = false;
