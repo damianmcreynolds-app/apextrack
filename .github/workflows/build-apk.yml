@@ -1,82 +1,83 @@
 name: Build ApexTrack APK
 
 on:
-push:
-branches: [ main ]
-workflow_dispatch:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
-build:
-runs-on: ubuntu-latest
-steps:
-# 1. Pull repository files
-- name: Checkout code
-uses: actions/checkout@v4
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-  # 2. Bundle Tailwind, Lucide & Chart.js locally so the APK works 100% offline
-  - name: Bundle offline vendor assets
-    run: |
-      mkdir -p www/vendor
-      curl -sL "https://cdn.tailwindcss.com" -o www/vendor/tailwind.js
-      curl -sL "https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" -o www/vendor/lucide.min.js
-      curl -sL "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" -o www/vendor/chart.umd.min.js
-      ls -lh www/vendor
+      - name: Bundle offline vendor assets
+        run: |
+          mkdir -p www/vendor
+          curl -sL "https://cdn.tailwindcss.com" -o www/vendor/tailwind.js
+          curl -sL "https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" -o www/vendor/lucide.min.js
+          curl -sL "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" -o www/vendor/chart.umd.min.js
+          ls -lh www/vendor
 
-  # 3. Install Node.js 22 (required by Capacitor 8)
-  - name: Setup Node.js 22
-    uses: actions/setup-node@v4
-    with:
-      node-version: '22'
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
-  # 4. Install Java 21 (required by Android Gradle)
-  - name: Setup Java 21
-    uses: actions/setup-java@v4
-    with:
-      distribution: 'temurin'
-      java-version: '21'
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
 
-  # 5. Install Capacitor + native plugins (Back button & Rest Timer notifications) and create Android project
-  - name: Install Capacitor & create Android project
-    run: |
-      if [ -f package.json ]; then npm install; fi
-      npm install @capacitor/app @capacitor/local-notifications --legacy-peer-deps
-      if [ ! -d android ]; then npx cap add android; fi
-      npx cap sync android
+      - name: Install Capacitor & create Android project
+        run: |
+          if [ -f package.json ]; then npm install; fi
+          CAP_VER=$(node -e "const p=require('./package.json'); const v=(p.dependencies&&p.dependencies['@capacitor/core'])||(p.devDependencies&&p.devDependencies['@capacitor/core'])||''; const m=v.match(/\d+/); console.log(m?m[0]:'');" 2>/dev/null || true)
+          if [ -n "$CAP_VER" ]; then
+            npm install "@capacitor/app@^${CAP_VER}.0.0" "@capacitor/local-notifications@^${CAP_VER}.0.0" --legacy-peer-deps || npm install @capacitor/app @capacitor/local-notifications --legacy-peer-deps
+          else
+            npm install @capacitor/app @capacitor/local-notifications --legacy-peer-deps
+          fi
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
 
-  # 6. Auto-increment versionCode & versionName so Android allows in-place Updates
-  - name: Bump Android versionCode & versionName
-    run: |
-      NEW_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
-      NEW_VERSION_NAME="2.${GITHUB_RUN_NUMBER}"
-      echo "Setting versionCode=${NEW_VERSION_CODE}, versionName=${NEW_VERSION_NAME}"
-      sed -i "s/versionCode [0-9]*/versionCode ${NEW_VERSION_CODE}/" android/app/build.gradle
-      sed -i "s/versionName \"[^\"]*\"/versionName \"${NEW_VERSION_NAME}\"/" android/app/build.gradle
+      - name: Bump Android versionCode & versionName
+        run: |
+          NEW_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          NEW_VERSION_NAME="2.${GITHUB_RUN_NUMBER}"
+          echo "Setting versionCode=${NEW_VERSION_CODE}, versionName=${NEW_VERSION_NAME}"
+          if [ -f android/app/build.gradle ]; then
+            sed -i "s/versionCode [0-9]*/versionCode ${NEW_VERSION_CODE}/" android/app/build.gradle
+            sed -i "s/versionName \"[^\"]*\"/versionName \"${NEW_VERSION_NAME}\"/" android/app/build.gradle
+          elif [ -f android/app/build.gradle.kts ]; then
+            sed -i "s/versionCode = [0-9]*/versionCode = ${NEW_VERSION_CODE}/" android/app/build.gradle.kts
+            sed -i "s/versionName = \"[^\"]*\"/versionName = \"${NEW_VERSION_NAME}\"/" android/app/build.gradle.kts
+          fi
 
-  # 7. Restore consistent signing keystore so future APK updates never conflict
-  - name: Restore consistent debug keystore
-    env:
-      ANDROID_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
-    run: |
-      mkdir -p ~/.android
-      if [ -n "$ANDROID_DEBUG_KEYSTORE" ]; then
-        echo "$ANDROID_DEBUG_KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
-        echo "Restored persistent debug.keystore from GitHub Secrets."
-      else
-        echo "WARNING: ANDROID_DEBUG_KEYSTORE secret not set; generating temporary keystore."
-        keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-      fi
-      keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA256:|Valid" || true
+      - name: Restore consistent debug keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$ANDROID_DEBUG_KEYSTORE" ]; then
+            echo "$ANDROID_DEBUG_KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
+            echo "Restored persistent debug.keystore from GitHub Secrets."
+          else
+            echo "WARNING: ANDROID_DEBUG_KEYSTORE secret not set; generating temporary keystore."
+            keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA256:|Valid" || true
 
-  # 8. Compile the installable Debug APK
-  - name: Build Debug APK
-    working-directory: android
-    run: |
-      chmod +x gradlew
-      ./gradlew assembleDebug
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
-  # 9. Upload the finished APK
-  - name: Upload APK
-    uses: actions/upload-artifact@v4
-    with:
-      name: ApexTrack-v2-APK
-      path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApexTrack-v2-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
