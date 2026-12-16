@@ -202,7 +202,7 @@
 
   <script>
     /* ==========================================================================
-       APEXTRACK v2 — CLEAN PRODUCTION STATE & UTILITIES
+       APEXTRACK v2.2 — HEALTH CONNECT (WEIGHT + BODY FAT) & POLISH
        ========================================================================== */
     const STORAGE_KEY = 'apextrack_clean_v1';
     const LBS_PER_KG = 2.20462;
@@ -475,11 +475,13 @@
         weights: [],
         garminLastSync: 'Not synced yet',
         runnaLastSync: 'Not synced yet',
+        healthConnectLastSync: 'Not synced yet',
         lastAutoSyncAt: 0,
         garminAuth: { token: '', expiresAt: 0 },
         syncDiagnostics: {
           runna: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
-          garmin: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' }
+          garmin: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
+          healthConnect: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' }
         }
       };
     }
@@ -496,12 +498,16 @@
           if (parsed && parsed.settings && Array.isArray(parsed.weights)) {
             if (!parsed.garminAuth) parsed.garminAuth = { token: '', expiresAt: 0 };
             if (!parsed.runnaLastSync) parsed.runnaLastSync = 'Not synced yet';
+            if (!parsed.healthConnectLastSync) parsed.healthConnectLastSync = 'Not synced yet';
             if (!parsed.lastAutoSyncAt) parsed.lastAutoSyncAt = 0;
             if (!parsed.syncDiagnostics) {
               parsed.syncDiagnostics = {
                 runna: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
-                garmin: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' }
+                garmin: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' },
+                healthConnect: { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' }
               };
+            } else if (!parsed.syncDiagnostics.healthConnect) {
+              parsed.syncDiagnostics.healthConnect = { status: 'idle', message: 'Not synced yet', count: 0, lastSync: '' };
             }
             return parsed;
           }
@@ -541,6 +547,7 @@
     let workoutInterval = null;
     let restInterval = null;
     let weightChartInstance = null;
+    let weightChartMode = 'weight';
     let mealBuilderDraft = null;
     let clearDataConfirmStep = false;
     let syncInProgress = false;
@@ -664,35 +671,45 @@
 
     function computeWeightStats() {
       const sorted = [...(state.weights || [])].sort((a, b) => a.date.localeCompare(b.date));
-      if (!sorted.length) {
+      const withWeight = sorted.filter(w => Number(w.weightLbs) > 0);
+      const withBf = sorted.filter(w => w.bodyFatPct !== null && w.bodyFatPct !== undefined && Number(w.bodyFatPct) > 0);
+
+      if (!withWeight.length) {
         return {
           hasData: false,
-          sorted: [],
+          sorted,
+          withWeight: [],
+          withBf,
           latest: 0,
+          latestBf: withBf.length ? Number(withBf[withBf.length - 1].bodyFatPct) : null,
           avg7: 0,
           totalLost: 0,
           weeklyChange: 0,
           goalLbs: state.settings.goalWeightLbs || 0
         };
       }
-      const latest = sorted[sorted.length - 1].weightLbs;
-      const last7 = sorted.slice(-7);
+      const latest = withWeight[withWeight.length - 1].weightLbs;
+      const latestBf = withBf.length ? Number(withBf[withBf.length - 1].bodyFatPct) : null;
+      const last7 = withWeight.slice(-7);
       const avg7 = last7.reduce((s, w) => s + w.weightLbs, 0) / last7.length;
-      const startLbs = state.settings.startWeightLbs > 0 ? state.settings.startWeightLbs : sorted[0].weightLbs;
+      const startLbs = state.settings.startWeightLbs > 0 ? state.settings.startWeightLbs : withWeight[0].weightLbs;
       const totalLost = startLbs - latest;
 
       let weeklyChange = 0;
-      if (sorted.length >= 2) {
-        const firstDt = new Date(sorted[0].date);
-        const lastDt = new Date(sorted[sorted.length - 1].date);
+      if (withWeight.length >= 2) {
+        const firstDt = new Date(withWeight[0].date);
+        const lastDt = new Date(withWeight[withWeight.length - 1].date);
         const days = Math.max(1, (lastDt - firstDt) / (1000 * 60 * 60 * 24));
-        weeklyChange = ((latest - sorted[0].weightLbs) / days) * 7;
+        weeklyChange = ((latest - withWeight[0].weightLbs) / days) * 7;
       }
 
       return {
         hasData: true,
         sorted,
+        withWeight,
+        withBf,
         latest,
+        latestBf,
         avg7,
         totalLost,
         weeklyChange,
@@ -701,7 +718,7 @@
     }
 
     /* ==========================================================================
-       NATIVE CAPACITOR HTTP & LIVE SYNC (RUNNA .ICS + GARMIN PERSONAL API)
+       NATIVE CAPACITOR HTTP, HEALTH CONNECT & LIVE SYNC (RUNNA + GARMIN)
        ========================================================================== */
     async function nativeHttpRequest({ method = 'GET', url, headers = {} }) {
       const capHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
@@ -722,6 +739,194 @@
 
     function formatSyncTimestamp() {
       return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function getHealthPlugin() {
+      const plugins = window.Capacitor && window.Capacitor.Plugins;
+      if (!plugins) return null;
+      return plugins.Health || plugins.CapgoHealth || plugins.CapacitorHealth || null;
+    }
+
+    async function openHealthConnectPermissions() {
+      const Health = getHealthPlugin();
+      if (!Health || typeof Health.openHealthConnectSettings !== 'function') {
+        showToast('Health Connect is only available in the Android app', 'warn');
+        return;
+      }
+      try {
+        await Health.openHealthConnectSettings();
+      } catch (e) {
+        showToast('Could not open Health Connect settings', 'error');
+      }
+    }
+
+    async function syncHealthConnect(silent = false) {
+      const Health = getHealthPlugin();
+      if (!Health) {
+        state.syncDiagnostics.healthConnect = {
+          status: 'idle',
+          message: 'Available in Android APK build.',
+          count: 0,
+          lastSync: formatSyncTimestamp()
+        };
+        saveState();
+        if (!silent) showToast('Health Connect sync works on Android device', 'warn');
+        return false;
+      }
+
+      try {
+        const avail = await Health.isAvailable();
+        if (!avail || !avail.available) {
+          const reason = (avail && avail.reason) ? avail.reason : 'Health Connect not installed or unavailable';
+          state.syncDiagnostics.healthConnect = {
+            status: 'error',
+            message: reason,
+            count: 0,
+            lastSync: formatSyncTimestamp()
+          };
+          saveState();
+          if (!silent) showToast(`Health Connect unavailable: ${reason}`, 'error');
+          return false;
+        }
+
+        const authCheck = await Health.checkAuthorization({ read: ['weight', 'bodyFat'] }).catch(() => ({ readAuthorized: [] }));
+        const alreadyAuth = Array.isArray(authCheck.readAuthorized) ? authCheck.readAuthorized : [];
+        const hasWeightAuth = alreadyAuth.includes('weight');
+        const hasBfAuth = alreadyAuth.includes('bodyFat');
+
+        if (!hasWeightAuth || !hasBfAuth) {
+          if (silent) return false;
+          let authRes = null;
+          try {
+            authRes = await Health.requestAuthorization({
+              read: ['weight', 'bodyFat'],
+              write: [],
+              requestHistoryAccess: true
+            });
+          } catch (historyErr) {
+            authRes = await Health.requestAuthorization({
+              read: ['weight', 'bodyFat'],
+              write: []
+            });
+          }
+
+          const granted = (authRes && Array.isArray(authRes.readAuthorized)) ? authRes.readAuthorized : [];
+          if (!granted.includes('weight') && !granted.includes('bodyFat')) {
+            state.syncDiagnostics.healthConnect = {
+              status: 'error',
+              message: 'Permission not granted for Weight or Body Fat.',
+              count: 0,
+              lastSync: formatSyncTimestamp()
+            };
+            saveState();
+            showToast('Grant Weight & Body Fat access in Health Connect', 'warn');
+            return false;
+          }
+        }
+
+        const endDate = new Date().toISOString();
+        const startDate = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
+
+        const [weightRes, bfRes] = await Promise.all([
+          Health.readSamples({ dataType: 'weight', startDate, endDate, limit: 500 }).catch(() => ({ samples: [] })),
+          Health.readSamples({ dataType: 'bodyFat', startDate, endDate, limit: 500 }).catch(() => ({ samples: [] }))
+        ]);
+
+        const weightSamples = (weightRes && Array.isArray(weightRes.samples)) ? weightRes.samples : [];
+        const bfSamples = (bfRes && Array.isArray(bfRes.samples)) ? bfRes.samples : [];
+
+        // Group by local YYYY-MM-DD, keeping the latest reading per day
+        const byDay = {};
+        weightSamples.forEach(s => {
+          const val = Number(s.value);
+          if (!val || isNaN(val) || val <= 0) return;
+          const ts = new Date(s.startDate || s.endDate || Date.now());
+          const dISO = formatDateISO(ts);
+          const unit = String(s.unit || 'kilogram').toLowerCase();
+          const weightLbs = (unit.includes('pound') || unit === 'lb' || unit === 'lbs') ? val : val * LBS_PER_KG;
+          if (!byDay[dISO] || ts.getTime() >= (byDay[dISO].weightTs || 0)) {
+            byDay[dISO] = { ...(byDay[dISO] || {}), weightLbs, weightTs: ts.getTime() };
+          }
+        });
+
+        bfSamples.forEach(s => {
+          let val = Number(s.value);
+          if (!val || isNaN(val) || val <= 0) return;
+          if (val > 0 && val <= 1) val = val * 100;
+          const bfPct = Number(val.toFixed(1));
+          const ts = new Date(s.startDate || s.endDate || Date.now());
+          const dISO = formatDateISO(ts);
+          if (!byDay[dISO] || ts.getTime() >= (byDay[dISO].bfTs || 0)) {
+            byDay[dISO] = { ...(byDay[dISO] || {}), bodyFatPct: bfPct, bfTs: ts.getTime() };
+          }
+        });
+
+        let syncedCount = 0;
+        const dates = Object.keys(byDay).sort();
+        dates.forEach(dISO => {
+          const rec = byDay[dISO];
+          const existing = state.weights.find(w => w.date === dISO);
+          if (existing) {
+            let changed = false;
+            if (rec.weightLbs && Math.abs((existing.weightLbs || 0) - rec.weightLbs) > 0.05) {
+              existing.weightLbs = rec.weightLbs;
+              existing.source = 'Health Connect';
+              changed = true;
+            }
+            if (rec.bodyFatPct && existing.bodyFatPct !== rec.bodyFatPct) {
+              existing.bodyFatPct = rec.bodyFatPct;
+              existing.source = 'Health Connect';
+              changed = true;
+            }
+            if (changed) syncedCount++;
+          } else if (rec.weightLbs) {
+            state.weights.push({
+              id: uid(),
+              date: dISO,
+              weightLbs: rec.weightLbs,
+              bodyFatPct: rec.bodyFatPct || null,
+              source: 'Health Connect'
+            });
+            syncedCount++;
+          }
+        });
+
+        // Auto-set starting weight if unset
+        if (state.settings.startWeightLbs <= 0 && state.weights.length > 0) {
+          const earliest = [...state.weights]
+            .filter(w => Number(w.weightLbs) > 0)
+            .sort((a, b) => a.date.localeCompare(b.date))[0];
+          if (earliest) state.settings.startWeightLbs = earliest.weightLbs;
+        }
+
+        const ts = formatSyncTimestamp();
+        state.healthConnectLastSync = `Today ${ts}`;
+        state.syncDiagnostics.healthConnect = {
+          status: 'ok',
+          message: syncedCount > 0
+            ? `Synced ${syncedCount} weigh-in${syncedCount === 1 ? '' : 's'} (${weightSamples.length} wt / ${bfSamples.length} BF read).`
+            : `Up to date (${weightSamples.length} wt / ${bfSamples.length} BF checked).`,
+          count: syncedCount,
+          lastSync: state.healthConnectLastSync
+        };
+        saveState();
+        if (!silent) {
+          renderCurrentTab();
+          showToast(syncedCount > 0 ? `Synced ${syncedCount} weigh-in(s) from Health Connect!` : 'Health Connect is up to date!', 'success');
+        }
+        return true;
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'Health Connect read error';
+        state.syncDiagnostics.healthConnect = {
+          status: 'error',
+          message: msg,
+          count: 0,
+          lastSync: formatSyncTimestamp()
+        };
+        saveState();
+        if (!silent) showToast(`Health Connect failed: ${msg}`, 'error');
+        return false;
+      }
     }
 
     function parseIcsDateToISO(rawVal) {
@@ -989,14 +1194,15 @@
     async function syncAllServices() {
       if (syncInProgress) return;
       syncInProgress = true;
-      showToast('Syncing Runna & Garmin...', 'info');
+      showToast('Syncing Runna, Garmin & Health Connect...', 'info');
       const rOk = state.settings.runnaIcsUrl ? await syncRunnaCalendar(true) : false;
       const gOk = state.settings.garminToken ? await syncGarminActivities(true) : false;
+      const hOk = await syncHealthConnect(true);
       state.lastAutoSyncAt = Date.now();
       saveState();
       syncInProgress = false;
       renderCurrentTab();
-      if (rOk || gOk) {
+      if (rOk || gOk || hOk) {
         showToast('Sync complete!', 'success');
       } else {
         showToast('Check Settings for sync status details', 'warn');
@@ -1007,7 +1213,8 @@
       if (syncInProgress) return;
       const hasRunna = Boolean((state.settings.runnaIcsUrl || '').trim());
       const hasGarmin = Boolean((state.settings.garminToken || '').trim());
-      if (!hasRunna && !hasGarmin) return;
+      const hasHealth = Boolean(getHealthPlugin());
+      if (!hasRunna && !hasGarmin && !hasHealth) return;
 
       const THIRTY_MINS = 30 * 60 * 1000;
       if (Date.now() - (state.lastAutoSyncAt || 0) < THIRTY_MINS) return;
@@ -1019,13 +1226,17 @@
       const prevNewRuns = state.syncDiagnostics.garmin.count || 0;
       const rOk = hasRunna ? await syncRunnaCalendar(true) : false;
       const gOk = hasGarmin ? await syncGarminActivities(true) : false;
+      const hOk = hasHealth ? await syncHealthConnect(true) : false;
       syncInProgress = false;
 
-      if (rOk || gOk) {
+      if (rOk || gOk || hOk) {
         renderCurrentTab();
-        const added = state.syncDiagnostics.garmin.count || 0;
-        if (gOk && added > 0 && added !== prevNewRuns) {
-          showToast(`Auto-synced ${added} new Garmin run(s)!`, 'info');
+        const addedRuns = state.syncDiagnostics.garmin.count || 0;
+        const addedWeights = state.syncDiagnostics.healthConnect.count || 0;
+        if (gOk && addedRuns > 0 && addedRuns !== prevNewRuns) {
+          showToast(`Auto-synced ${addedRuns} new Garmin run(s)!`, 'info');
+        } else if (hOk && addedWeights > 0) {
+          showToast(`Auto-synced ${addedWeights} weigh-in(s) from Health Connect!`, 'info');
         }
       }
     }
@@ -1606,7 +1817,7 @@
           </form>
 
           <div class="space-y-2 max-h-60 overflow-y-auto no-scrollbar">
-            ${combined.map((item, idx) => `
+            ${combined.map(item => `
               <button type="button" onclick='selectFoodForServing(${JSON.stringify(item).replace(/'/g, "&#39;")})'
                 class="w-full text-left bg-slate-50 dark:bg-slate-950 hover:border-emerald-500/50 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 transition">
                 <p class="text-xs font-bold text-slate-900 dark:text-white truncate">${escapeHtml(item.name)}</p>
@@ -2703,20 +2914,36 @@
     }
 
     /* ==========================================================================
-       5. WEIGHT TAB
+       5. WEIGHT & BODY FAT TAB (HEALTH CONNECT + MANUAL + DUAL-MODE CHART)
        ========================================================================== */
     function renderWeight() {
       const stats = computeWeightStats();
       const descWeights = [...stats.sorted].reverse();
+      if (weightChartMode === 'bodyFat' && stats.withBf.length === 0) {
+        weightChartMode = 'weight';
+      }
 
       const html = `
+        <!-- Health Connect Sync Banner (RENPHO -> Health Connect -> ApexTrack) -->
+        <button onclick="syncHealthConnect(false)" class="w-full flex items-center justify-between bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 rounded-3xl px-4 py-3.5 shadow-lg shadow-emerald-500/20 active:scale-[0.99] transition">
+          <div class="text-left min-w-0 pr-2">
+            <p class="text-xs font-extrabold">Sync Health Connect (RENPHO)</p>
+            <p class="text-[10px] font-semibold opacity-80 truncate">Weight & Body Fat • ${escapeHtml(state.healthConnectLastSync || 'Tap to connect')}</p>
+          </div>
+          <i data-lucide="heart-pulse" class="w-5 h-5 stroke-[2.5] shrink-0"></i>
+        </button>
+
+        <!-- Manual Quick Weigh-In -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">Quick Weigh-In (${bodyUnitLabel()})</h3>
-          <form onsubmit="logWeight(event)" class="flex gap-2">
-            <input id="w-date" type="date" value="${getTodayISO()}" required class="w-36 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2.5 text-xs text-slate-900 dark:text-white" />
-            <input id="w-val" type="number" step="0.1" required placeholder="${bodyUnitLabel()}" class="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2.5 text-sm font-bold text-slate-900 dark:text-white" />
-            <button type="submit" class="px-4 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-white dark:text-slate-950 font-bold text-xs shrink-0 transition">
-              Log
+          <form onsubmit="logWeight(event)" class="space-y-2">
+            <div class="flex gap-2">
+              <input id="w-date" type="date" value="${getTodayISO()}" required class="w-36 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2.5 text-xs text-slate-900 dark:text-white" />
+              <input id="w-val" type="number" step="0.1" required placeholder="${bodyUnitLabel()}" class="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2.5 text-sm font-bold text-slate-900 dark:text-white" />
+              <input id="w-bf" type="number" step="0.1" min="1" max="75" placeholder="BF %" class="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-2.5 py-2.5 text-xs font-bold text-center text-slate-900 dark:text-white" />
+            </div>
+            <button type="submit" class="w-full py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-white dark:text-slate-950 font-bold text-xs transition">
+              Log Weigh-In
             </button>
           </form>
         </div>
@@ -2724,13 +2951,14 @@
         ${!stats.hasData ? `
           <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 text-center space-y-2 shadow-sm">
             <p class="text-sm font-bold text-slate-900 dark:text-white">Ready for your first weigh-in</p>
-            <p class="text-xs text-slate-500">Enter today's weight above to set your starting baseline and unlock your 7-day trend chart.</p>
+            <p class="text-xs text-slate-500">Tap <strong>Sync Health Connect</strong> above to pull your RENPHO scale readings, or enter today's weight manually.</p>
           </div>
         ` : `
           <div class="grid grid-cols-2 gap-3">
             <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
               <p class="text-[10px] uppercase font-semibold text-slate-500">Current</p>
               <p class="text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">${displayBodyWeight(stats.latest)} <span class="text-xs text-slate-500">${bodyUnitLabel()}</span></p>
+              ${stats.latestBf !== null ? `<p class="text-[11px] font-bold text-purple-600 dark:text-purple-400 mt-0.5">${stats.latestBf.toFixed(1)}% Body Fat</p>` : ''}
             </div>
             <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm">
               <p class="text-[10px] uppercase font-semibold text-slate-500">7-Day Avg</p>
@@ -2749,9 +2977,18 @@
           </div>
 
           <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm">
-            <div class="flex items-center justify-between mb-3">
-              <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Weight Trend</span>
-              <span class="text-[10px] font-semibold text-slate-500">${stats.goalLbs > 0 ? `Goal: ${displayBodyWeight(stats.goalLbs)} ${bodyUnitLabel()}` : 'Set Goal in Settings'}</span>
+            <div class="flex items-center justify-between gap-2 mb-3">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                ${weightChartMode === 'bodyFat' ? 'Body Fat Trend' : 'Weight Trend'}
+              </span>
+              ${stats.withBf.length > 0 ? `
+                <div class="flex items-center bg-slate-100 dark:bg-slate-950 p-0.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <button onclick="setWeightChartMode('weight')" class="px-2.5 py-1 rounded-lg text-[10px] font-bold transition ${weightChartMode === 'weight' ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'}">Weight</button>
+                  <button onclick="setWeightChartMode('bodyFat')" class="px-2.5 py-1 rounded-lg text-[10px] font-bold transition ${weightChartMode === 'bodyFat' ? 'bg-purple-500 text-white' : 'text-slate-500'}">Body Fat %</button>
+                </div>
+              ` : `
+                <span class="text-[10px] font-semibold text-slate-500">${stats.goalLbs > 0 ? `Goal: ${displayBodyWeight(stats.goalLbs)} ${bodyUnitLabel()}` : 'Set Goal in Settings'}</span>
+              `}
             </div>
             <div class="relative h-56 w-full">
               <canvas id="weight-chart"></canvas>
@@ -2766,8 +3003,12 @@
                 const delta = prev ? entry.weightLbs - prev.weightLbs : 0;
                 return `
                   <div class="flex items-center justify-between bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800/70 rounded-2xl px-3.5 py-2.5">
-                    <span class="text-xs font-medium text-slate-600 dark:text-slate-300">${formatShortDate(entry.date)}</span>
-                    <div class="flex items-center gap-3">
+                    <div class="min-w-0">
+                      <span class="text-xs font-medium text-slate-600 dark:text-slate-300">${formatShortDate(entry.date)}</span>
+                      ${entry.source === 'Health Connect' ? `<span class="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold">HC</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2.5 shrink-0">
+                      ${entry.bodyFatPct ? `<span class="px-1.5 py-0.5 rounded-md bg-purple-500/15 text-purple-600 dark:text-purple-400 text-[10px] font-bold">${Number(entry.bodyFatPct).toFixed(1)}%</span>` : ''}
                       ${prev ? `
                         <span class="text-[11px] font-bold ${delta <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}">
                           ${delta > 0 ? '+' : ''}${displayBodyWeight(delta)}
@@ -2787,10 +3028,16 @@
       `;
 
       document.getElementById('view-weight').innerHTML = html;
-      if (stats.hasData) renderWeightChart(stats.sorted);
+      if (stats.hasData) renderWeightChart(stats);
     }
 
-    function renderWeightChart(sorted) {
+    function setWeightChartMode(mode) {
+      weightChartMode = mode;
+      renderWeight();
+      refreshIcons();
+    }
+
+    function renderWeightChart(stats) {
       const canvas = document.getElementById('weight-chart');
       if (!canvas || !window.Chart) return;
       if (weightChartInstance) weightChartInstance.destroy();
@@ -2799,6 +3046,44 @@
       const tickColor = isDark ? '#94a3b8' : '#64748b';
       const gridColor = isDark ? 'rgba(30, 41, 59, 0.65)' : 'rgba(226, 232, 240, 0.9)';
 
+      if (weightChartMode === 'bodyFat' && stats.withBf.length > 0) {
+        const bfList = stats.withBf;
+        const labels = bfList.map(w => {
+          const [, m, d] = w.date.split('-');
+          return `${Number(d)}/${Number(m)}`;
+        });
+        const bfData = bfList.map(w => Number(w.bodyFatPct));
+        weightChartInstance = new Chart(canvas, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [{
+              label: 'Body Fat %',
+              data: bfData,
+              borderColor: '#a855f7',
+              backgroundColor: 'rgba(168, 85, 247, 0.14)',
+              borderWidth: 2.5,
+              tension: 0.35,
+              pointRadius: 3.5,
+              fill: true
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { labels: { color: tickColor, font: { size: 10 }, boxWidth: 10 } }
+            },
+            scales: {
+              x: { ticks: { color: tickColor, font: { size: 10 }, maxTicksLimit: 7 }, grid: { display: false } },
+              y: { ticks: { color: tickColor, font: { size: 10 }, callback: v => v + '%' }, grid: { color: gridColor } }
+            }
+          }
+        });
+        return;
+      }
+
+      const sorted = stats.withWeight;
       const labels = sorted.map(w => {
         const [, m, d] = w.date.split('-');
         return `${Number(d)}/${Number(m)}`;
@@ -2866,6 +3151,8 @@
       e.preventDefault();
       const date = document.getElementById('w-date').value;
       const lbs = bodyInputToLbs(document.getElementById('w-val').value);
+      const rawBf = parseFloat(document.getElementById('w-bf').value);
+      const bodyFatPct = (!isNaN(rawBf) && rawBf > 0 && rawBf < 80) ? Number(rawBf.toFixed(1)) : null;
       if (!date || lbs <= 0) return;
 
       if (state.weights.length === 0 && state.settings.startWeightLbs <= 0) {
@@ -2873,8 +3160,12 @@
       }
 
       const existing = state.weights.find(w => w.date === date);
-      if (existing) existing.weightLbs = lbs;
-      else state.weights.push({ id: uid(), date, weightLbs: lbs });
+      if (existing) {
+        existing.weightLbs = lbs;
+        if (bodyFatPct !== null) existing.bodyFatPct = bodyFatPct;
+      } else {
+        state.weights.push({ id: uid(), date, weightLbs: lbs, bodyFatPct, source: 'Manual' });
+      }
 
       saveState();
       renderWeight();
@@ -2890,11 +3181,12 @@
     }
 
     /* ==========================================================================
-       6. SETTINGS SHEET
+       6. SETTINGS SHEET (STAYS OPEN ON SAVE)
        ========================================================================== */
     function openSettingsModal() {
       clearDataConfirmStep = false;
       const s = state.settings;
+      const hcDiag = state.syncDiagnostics.healthConnect || { status: 'idle', message: 'Not synced yet', lastSync: '' };
       openModal('Settings', `
         <form onsubmit="saveSettings(event)" class="space-y-4">
           <div class="space-y-2.5">
@@ -2983,6 +3275,15 @@
               </button>
             </div>
 
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" onclick="syncHealthConnect(false).then(() => openSettingsModal())" class="py-2 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-700 dark:text-purple-400 text-xs font-bold">
+                Sync Health Connect
+              </button>
+              <button type="button" onclick="openHealthConnectPermissions()" class="py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold">
+                HC Permissions
+              </button>
+            </div>
+
             <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-2 text-[11px]">
               <div class="flex items-start justify-between gap-2">
                 <span class="font-bold text-slate-700 dark:text-slate-300">Runna:</span>
@@ -2994,6 +3295,12 @@
                 <span class="font-bold text-slate-700 dark:text-slate-300">Garmin:</span>
                 <span class="text-right ${state.syncDiagnostics.garmin.status === 'error' ? 'text-rose-500 font-semibold' : state.syncDiagnostics.garmin.status === 'ok' ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-500'}">
                   ${escapeHtml(state.syncDiagnostics.garmin.message)} ${state.syncDiagnostics.garmin.lastSync ? `(${escapeHtml(state.syncDiagnostics.garmin.lastSync)})` : ''}
+                </span>
+              </div>
+              <div class="flex items-start justify-between gap-2 border-t border-slate-200 dark:border-slate-800 pt-2">
+                <span class="font-bold text-slate-700 dark:text-slate-300">Health Connect:</span>
+                <span class="text-right ${hcDiag.status === 'error' ? 'text-rose-500 font-semibold' : hcDiag.status === 'ok' ? 'text-purple-600 dark:text-purple-400' : 'text-slate-500'}">
+                  ${escapeHtml(hcDiag.message)} ${hcDiag.lastSync ? `(${escapeHtml(hcDiag.lastSync)})` : ''}
                 </span>
               </div>
             </div>
@@ -3053,7 +3360,6 @@
     function saveSettings(e) {
       e.preventDefault();
       saveSettingsFromInputs(false);
-      closeModal();
       renderCurrentTab();
     }
 
