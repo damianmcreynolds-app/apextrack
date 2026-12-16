@@ -98,30 +98,48 @@ jobs:
           if [ -f android/app/build.gradle ]; then
             sed -i "s/versionCode [0-9]*/versionCode ${NEW_VERSION_CODE}/" android/app/build.gradle
             sed -i "s/versionName \"[^\"]*\"/versionName \"${NEW_VERSION_NAME}\"/" android/app/build.gradle
+            grep -E "versionCode|versionName" android/app/build.gradle || true
           elif [ -f android/app/build.gradle.kts ]; then
             sed -i "s/versionCode = [0-9]*/versionCode = ${NEW_VERSION_CODE}/" android/app/build.gradle.kts
             sed -i "s/versionName = \"[^\"]*\"/versionName = \"${NEW_VERSION_NAME}\"/" android/app/build.gradle.kts
+            grep -E "versionCode|versionName" android/app/build.gradle.kts || true
           fi
 
-      - name: Restore consistent debug keystore
+      - name: Restore consistent debug keystore (Ubuntu 24.04 XDG fix)
         env:
           ANDROID_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
         run: |
-          mkdir -p ~/.android
+          mkdir -p "$HOME/.android" "$HOME/.config/.android"
           if [ -n "$ANDROID_DEBUG_KEYSTORE" ]; then
-            echo "$ANDROID_DEBUG_KEYSTORE" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
-            echo "Restored persistent debug.keystore from GitHub Secrets."
+            echo "$ANDROID_DEBUG_KEYSTORE" | tr -d '[:space:]' | base64 -d > "$HOME/.android/debug.keystore"
+            cp "$HOME/.android/debug.keystore" "$HOME/.config/.android/debug.keystore"
+            echo "Restored persistent debug.keystore to both ~/.android and ~/.config/.android."
           else
             echo "WARNING: ANDROID_DEBUG_KEYSTORE secret not set; generating temporary keystore."
-            keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            keytool -genkey -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            cp "$HOME/.android/debug.keystore" "$HOME/.config/.android/debug.keystore"
           fi
-          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA256:|Valid" || true
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android | grep -E "SHA256:|Valid" || true
 
       - name: Build Debug APK
         working-directory: android
         run: |
+          export ANDROID_USER_HOME="$HOME/.android"
           chmod +x gradlew
           ./gradlew assembleDebug
+
+      - name: Verify APK signature matches persistent keystore
+        run: |
+          EXPECTED_SHA=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android | grep -m1 "SHA256:" | awk '{print $2}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n1)
+          ACTUAL_SHA=$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep -m1 "SHA-256 digest:" | awk '{print $NF}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          echo "Expected keystore SHA256: $EXPECTED_SHA"
+          echo "Actual built APK SHA256:  $ACTUAL_SHA"
+          if [ -z "$ACTUAL_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+            echo "ERROR: Built APK was NOT signed with the restored keystore!"
+            exit 1
+          fi
+          echo "VERIFIED: APK is signed with your persistent keystore!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
