@@ -784,16 +784,19 @@
     /* ==========================================================================
        NATIVE HTTP HELPER & LIVE SYNC SERVICES (RUNNA, GARMIN, HEALTH CONNECT)
        ========================================================================== */
-    async function nativeHttpRequest({ method = 'GET', url, headers = {}, data = null }) {
+    async function nativeHttpRequest({ method = 'GET', url, headers = {}, data = null, disableRedirects = false }) {
       try {
         const CapHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
         if (CapHttp && typeof CapHttp.request === 'function') {
           const opts = { method, url, headers };
           if (data !== null && data !== undefined) opts.data = data;
+          if (disableRedirects) opts.disableRedirects = true;
           const res = await CapHttp.request(opts);
           return {
             ok: res.status >= 200 && res.status < 300,
             status: res.status,
+            headers: res.headers || {},
+            url: res.url || url,
             data: res.data
           };
         }
@@ -802,10 +805,13 @@
       }
 
       const fetchOpts = { method, headers };
+      if (disableRedirects) fetchOpts.redirect = 'manual';
       if (data !== null && data !== undefined && method !== 'GET') {
         fetchOpts.body = typeof data === 'string' ? data : JSON.stringify(data);
       }
       const response = await fetch(url, fetchOpts);
+      const resHeaders = {};
+      response.headers.forEach((v, k) => { resHeaders[k] = v; });
       const text = await response.text();
       let parsed = text;
       try {
@@ -814,6 +820,8 @@
       return {
         ok: response.ok,
         status: response.status,
+        headers: resHeaders,
+        url: response.url || url,
         data: parsed
       };
     }
@@ -1353,6 +1361,32 @@
       return false;
     }
 
+    // Resolves a private GitHub Release asset into a temporary pre-signed download URL for Instant OTA
+    async function resolveGithubAssetUrl(assetApiUrl, browserUrl, token) {
+      if (!token || !assetApiUrl) return browserUrl;
+
+      const res = await nativeHttpRequest({
+        method: 'GET',
+        url: assetApiUrl,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/octet-stream',
+          'X-GitHub-Api-Version': '2022-11-28'
+        },
+        disableRedirects: true
+      });
+
+      const hdrs = res.headers || {};
+      const locKey = Object.keys(hdrs).find(k => k.toLowerCase() === 'location');
+      if (locKey && hdrs[locKey]) {
+        return Array.isArray(hdrs[locKey]) ? hdrs[locKey][0] : String(hdrs[locKey]);
+      }
+      if (res.url && res.url !== assetApiUrl) {
+        return res.url;
+      }
+      throw new Error(`Could not resolve private download link (HTTP ${res.status})`);
+    }
+
     async function checkForAppUpdate(silent = false) {
       const repo = getConfiguredGithubRepo();
       if (!repo || !repo.includes('/')) {
@@ -1403,27 +1437,33 @@
         const manifestAsset = assets.find(a => a.name === 'update-manifest.json');
 
         let remoteNativeVersion = meta.nativeVersion;
-        if (manifestAsset && manifestAsset.browser_download_url && !token) {
+        if (manifestAsset) {
           try {
-            const mRes = await nativeHttpRequest({ method: 'GET', url: manifestAsset.browser_download_url });
-            const mObj = typeof mRes.data === 'string' ? JSON.parse(mRes.data) : mRes.data;
-            if (mObj && mObj.nativeVersion) remoteNativeVersion = Number(mObj.nativeVersion);
+            const manifestUrl = await resolveGithubAssetUrl(manifestAsset.url, manifestAsset.browser_download_url, token);
+            if (manifestUrl) {
+              const mRes = await nativeHttpRequest({ method: 'GET', url: manifestUrl });
+              const mObj = typeof mRes.data === 'string' ? JSON.parse(mRes.data) : mRes.data;
+              if (mObj && mObj.nativeVersion) remoteNativeVersion = Number(mObj.nativeVersion);
+            }
           } catch (e) { /* Ignore manifest parse error */ }
         }
 
         if (isNewerVersion(remoteVersion, meta.version)) {
-          const requiresApk = remoteNativeVersion > meta.nativeVersion || !otaAsset || !getUpdaterPlugin();
+          const canInstantOta = remoteNativeVersion <= meta.nativeVersion && Boolean(otaAsset) && Boolean(getUpdaterPlugin());
           availableUpdate = {
             version: remoteVersion,
             tag: release.tag_name,
             otaUrl: otaAsset ? otaAsset.browser_download_url : '',
+            otaApiUrl: otaAsset ? otaAsset.url : '',
             apkUrl: apkAsset ? apkAsset.browser_download_url : (release.html_url || ''),
             htmlUrl: release.html_url || `https://github.com/${repo}/releases/latest`,
-            requiresApk,
+            requiresApk: !canInstantOta,
             privateRepo: Boolean(token)
           };
           updateBannerDismissed = false;
-          updateStatusText = `Update v${remoteVersion} available!`;
+          updateStatusText = canInstantOta
+            ? `v${remoteVersion} ready for instant OTA install!`
+            : `v${remoteVersion} ready (APK install required).`;
           if (!silent) showToast(`Update v${remoteVersion} available!`, 'info');
         } else {
           availableUpdate = null;
@@ -1446,17 +1486,11 @@
     async function installAvailableUpdate() {
       if (!availableUpdate || updateBusy) return;
 
-      // Private repos or native APK changes open the GitHub Release page / APK directly
-      if (availableUpdate.requiresApk || availableUpdate.privateRepo || !availableUpdate.otaUrl) {
+      const Updater = getUpdaterPlugin();
+      if (availableUpdate.requiresApk || (!availableUpdate.otaUrl && !availableUpdate.otaApiUrl) || !Updater) {
         const targetUrl = availableUpdate.privateRepo ? availableUpdate.htmlUrl : (availableUpdate.apkUrl || availableUpdate.htmlUrl);
         window.open(targetUrl, '_blank');
         showToast('Opening GitHub Release to download APK...', 'info');
-        return;
-      }
-
-      const Updater = getUpdaterPlugin();
-      if (!Updater) {
-        window.open(availableUpdate.htmlUrl, '_blank');
         return;
       }
 
@@ -1464,10 +1498,15 @@
       updateStatusText = `Downloading v${availableUpdate.version} over the air...`;
       showToast(`Downloading v${availableUpdate.version}...`, 'info');
       renderCurrentTab();
+      if (!document.getElementById('modal-backdrop').classList.contains('hidden')) {
+        openSettingsModal();
+      }
 
       try {
+        const token = (state.settings.githubToken || '').trim();
+        const downloadUrl = await resolveGithubAssetUrl(availableUpdate.otaApiUrl, availableUpdate.otaUrl, token);
         const bundle = await Updater.download({
-          url: availableUpdate.otaUrl,
+          url: downloadUrl,
           version: availableUpdate.version
         });
         updateStatusText = `Applying v${availableUpdate.version}...`;
@@ -1479,6 +1518,9 @@
         showToast('OTA failed — tap again to open Release APK', 'error');
         availableUpdate.requiresApk = true;
         renderCurrentTab();
+        if (!document.getElementById('modal-backdrop').classList.contains('hidden')) {
+          openSettingsModal();
+        }
       }
     }
 
@@ -1530,7 +1572,7 @@
         <div class="bg-gradient-to-r from-emerald-500/15 to-cyan-500/15 border border-emerald-500/40 rounded-3xl p-3.5 flex items-center justify-between gap-2.5 shadow-sm">
           <div class="min-w-0">
             <p class="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">Update v${escapeHtml(availableUpdate.version)} Ready</p>
-            <p class="text-[10px] text-slate-600 dark:text-slate-300 truncate">${availableUpdate.requiresApk || availableUpdate.privateRepo ? 'Tap to download new APK from GitHub' : 'Tap for instant 2-second OTA update'}</p>
+            <p class="text-[10px] text-slate-600 dark:text-slate-300 truncate">${availableUpdate.requiresApk ? 'Tap to download new APK from GitHub' : 'Tap for instant 2-second OTA update'}</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button onclick="installAvailableUpdate()" ${updateBusy ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-extrabold">
@@ -3652,7 +3694,7 @@
               </button>
               ${availableUpdate ? `
                 <button type="button" onclick="installAvailableUpdate()" ${updateBusy ? 'disabled' : ''} class="flex-1 py-2.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-extrabold">
-                  ${availableUpdate.requiresApk || availableUpdate.privateRepo ? `Download v${escapeHtml(availableUpdate.version)}` : `Install v${escapeHtml(availableUpdate.version)}`}
+                  ${availableUpdate.requiresApk ? `Download APK v${escapeHtml(availableUpdate.version)}` : `Install v${escapeHtml(availableUpdate.version)} (OTA)`}
                 </button>
               ` : ''}
             </div>
