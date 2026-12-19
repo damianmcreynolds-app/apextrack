@@ -463,8 +463,19 @@
         .trim();
     }
 
+    function cleanRunTitle(str) {
+      return stripLeadingEmoji(str)
+        .replace(/\s*[•·]\s*\d+(?:\.\d+)?\s*km\s*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
     function normalizeTitleKey(str) {
-      return stripLeadingEmoji(str).toLowerCase().replace(/\s+/g, ' ').trim();
+      return cleanRunTitle(str)
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
     }
 
     function classifyRunTag(title) {
@@ -485,11 +496,12 @@
       const map = new Map();
       for (const item of state.schedule) {
         if (!item || !item.date) continue;
-        const cleanTitle = stripLeadingEmoji(item.title || 'Workout');
-        const key = `${item.date}|${item.type || 'run'}|${normalizeTitleKey(cleanTitle)}`;
+        const rawTitle = stripLeadingEmoji(item.title || 'Workout');
+        const dist = item.distanceKm || extractKmFromTitle(rawTitle);
+        const cleanTitle = cleanRunTitle(rawTitle) || rawTitle;
+        const key = `${item.date}|${item.type || 'run'}|${normalizeTitleKey(rawTitle)}`;
         const existing = map.get(key);
         const normalizedTag = (item.type === 'run' || !item.type) ? classifyRunTag(cleanTitle) : (item.tag || 'Strength');
-        const dist = item.distanceKm || extractKmFromTitle(cleanTitle);
 
         if (!existing) {
           map.set(key, Object.assign({}, item, {
