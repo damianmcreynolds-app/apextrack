@@ -187,7 +187,7 @@ jobs:
           fi
           echo "VERIFIED: APK is signed with your persistent keystore!"
 
-      - name: Publish Zero-Redirect Instant OTA Bundle & GitHub Release
+      - name: Publish Java-Safe Zero-Redirect Instant OTA Bundle & GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -196,7 +196,29 @@ jobs:
           APK_NAME="ApexTrack-v2.${GITHUB_RUN_NUMBER}.apk"
           ZIP_NAME="bundle-${SEMVER}.zip"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
-          (cd www && zip -r "../${ZIP_NAME}" .)
+
+          # Build a Java/Android ZipInputStream-safe zip (no EXT data descriptors, no hidden files)
+          python3 - "${ZIP_NAME}" << 'PYEOF'
+          import os, sys, zipfile
+
+          zip_path = sys.argv[1]
+          src_dir = "www"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for root, dirs, files in os.walk(src_dir):
+              dirs[:] = [d for d in dirs if not d.startswith(".")]
+              for fn in sorted(files):
+                if fn.startswith("."):
+                  continue
+                full_path = os.path.join(root, fn)
+                rel_path = os.path.relpath(full_path, src_dir).replace(os.sep, "/")
+                zf.write(full_path, arcname=rel_path)
+
+          with zipfile.ZipFile(zip_path, "r") as zf:
+            bad = [info.filename for info in zf.infolist() if info.flag_bits & 0x08]
+            assert not bad, f"EXT descriptor flag found on: {bad}"
+            print(f"Verified Java-safe OTA zip: {zip_path} ({len(zf.infolist())} files, 0 EXT flags)")
+          PYEOF
+
           OTA_SHA=$(sha256sum "${ZIP_NAME}" | awk '{print $1}')
 
           cat << EOF > update-manifest.json
@@ -233,7 +255,7 @@ jobs:
             "$APK_NAME" \
             update-manifest.json \
             --title "ApexTrack ${TAG}" \
-            --notes "Automated build ${TAG} (Zero-redirect Instant OTA + Camera Barcode Scanner + signed Android APK)" \
+            --notes "Automated build ${TAG} (Java-safe Instant OTA + Camera Barcode Scanner + signed Android APK)" \
             --latest
 
       - name: Upload APK Artifact
