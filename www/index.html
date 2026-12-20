@@ -197,9 +197,9 @@
        1. APP METADATA & CONSTANTS
     ========================================================================= */
     const APP_META = Object.assign({
-      version: '2.31',
-      semver: '2.31.0',
-      buildNumber: 31,
+      version: '2.32',
+      semver: '2.32.0',
+      buildNumber: 32,
       repo: 'damianmcreynolds-app/apextrack',
       nativeVersion: 3
     }, window.APEXTRACK_META || {});
@@ -311,6 +311,7 @@
 
     let state = defaultState();
     let activeTab = 'home';
+    let planWeekOffset = 0;
     let selectedPlanDate = todayStr();
     let selectedFoodDate = todayStr();
     let weightChartMode = 'weight';
@@ -349,6 +350,17 @@
       const [y, m, d] = dateStr.split('-').map(Number);
       const dt = new Date(y, m - 1, d);
       return dt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    }
+
+    function formatWeekRange(weekDates) {
+      if (!weekDates || weekDates.length < 7) return '';
+      const [y1, m1, d1] = weekDates[0].split('-').map(Number);
+      const [y2, m2, d2] = weekDates[6].split('-').map(Number);
+      const dt1 = new Date(y1, m1 - 1, d1);
+      const dt2 = new Date(y2, m2 - 1, d2);
+      const mon1 = dt1.toLocaleDateString('en-GB', { month: 'short' });
+      const mon2 = dt2.toLocaleDateString('en-GB', { month: 'short' });
+      return mon1 === mon2 ? `${d1} – ${d2} ${mon1}` : `${d1} ${mon1} – ${d2} ${mon2}`;
     }
 
     function saveState() {
@@ -1472,7 +1484,7 @@
     }
 
     /* =========================================================================
-       11. RENDER: HOME TAB
+       11. RENDER: HOME TAB (WITH MULTI-WEEK PLANNER & AUTO-PLAN LIFTS)
     ========================================================================= */
     function getWeekDates(anchorStr) {
       const [y, m, d] = anchorStr.split('-').map(Number);
@@ -1489,6 +1501,96 @@
       return list;
     }
 
+    function shiftPlanWeek(delta) {
+      planWeekOffset += delta;
+      const newWeek = getWeekDates(addDays(todayStr(), planWeekOffset * 7));
+      selectedPlanDate = planWeekOffset === 0 ? todayStr() : newWeek[0];
+      renderAll();
+    }
+
+    function resetPlanWeek() {
+      planWeekOffset = 0;
+      selectedPlanDate = todayStr();
+      renderAll();
+    }
+
+    function autoPlanLiftsForViewedWeek() {
+      const weekDates = getWeekDates(addDays(todayStr(), planWeekOffset * 7));
+      const routines = state.routines && state.routines.length > 0 ? state.routines : DEFAULT_ROUTINES;
+      const existingLifts = state.schedule.filter(i => i.type === 'lift' && weekDates.includes(i.date));
+      const needed = Math.max(0, Math.min(3, routines.length) - existingLifts.length);
+      if (needed === 0) {
+        showToast('Lifts are already planned for this week', 'info');
+        return;
+      }
+
+      const usedLiftTitles = new Set(existingLifts.map(l => normalizeTitleKey(l.title)));
+      const routinesToPlace = routines.filter(r => !usedLiftTitles.has(normalizeTitleKey(r.name))).slice(0, needed);
+
+      // Score each day in the viewed week (higher = better day for lifting)
+      const candidates = weekDates.map((d, idx) => {
+        const items = state.schedule.filter(i => i.date === d);
+        const hasLift = items.some(i => i.type === 'lift');
+        const runs = items.filter(i => i.type === 'run');
+        const isLongRun = runs.some(r => r.tag === 'Long Run');
+        const isHardRun = runs.some(r => r.tag === 'Intervals' || r.tag === 'Tempo');
+        let score = 100;
+        if (hasLift) score = -100;
+        else if (isLongRun) score = 10;
+        else if (isHardRun) score = 45;
+        else if (runs.length > 0) score = 75; // Easy run day
+        else score = 95; // Rest day from running
+        return { date: d, idx, score, isLongRun };
+      }).filter(c => c.score > 0);
+
+      let placed = 0;
+      const chosenDates = new Set(existingLifts.map(l => l.date));
+
+      for (const rt of routinesToPlace) {
+        const isLegDay = /leg|squat|lower/i.test(rt.name);
+        let best = null;
+        let bestScore = -999;
+
+        for (const c of candidates) {
+          if (chosenDates.has(c.date)) continue;
+          let adjScore = c.score;
+          // Prefer spacing lifts out (avoid adjacent lift days if possible)
+          const prevDay = addDays(c.date, -1);
+          const nextDay = addDays(c.date, 1);
+          if (chosenDates.has(prevDay) || chosenDates.has(nextDay)) adjScore -= 25;
+          // Keep Leg day away from Long Run day and the day right before Long Run
+          if (isLegDay) {
+            const nextItems = state.schedule.filter(i => i.date === nextDay && i.type === 'run');
+            if (nextItems.some(r => r.tag === 'Long Run')) adjScore -= 40;
+          }
+          if (adjScore > bestScore) {
+            bestScore = adjScore;
+            best = c;
+          }
+        }
+
+        if (best) {
+          chosenDates.add(best.date);
+          state.schedule.push({
+            id: `auto_lift_${best.date}_${Date.now()}_${placed}`,
+            date: best.date,
+            type: 'lift',
+            title: rt.name,
+            tag: 'Strength',
+            distanceKm: 0,
+            completed: false,
+            source: 'Auto'
+          });
+          placed++;
+        }
+      }
+
+      dedupeSchedule();
+      saveState();
+      showToast(placed > 0 ? `Auto-planned ${placed} lift(s) around your runs!` : 'No open days left to place lifts', 'success');
+      renderAll();
+    }
+
     function renderHome() {
       const today = todayStr();
       const targets = getDailyTargets(today);
@@ -1496,12 +1598,24 @@
       const left = targets.kcal - totals.kcal;
       const pct = Math.min(100, Math.round((totals.kcal / Math.max(1, targets.kcal)) * 100));
 
-      const weekDates = getWeekDates(today);
+      const viewedWeekDates = getWeekDates(addDays(today, planWeekOffset * 7));
+      if (!viewedWeekDates.includes(selectedPlanDate)) {
+        selectedPlanDate = planWeekOffset === 0 ? today : viewedWeekDates[0];
+      }
+
       const dayLetters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
       const selectedItems = state.schedule.filter(i => i.date === selectedPlanDate);
+      const viewedWeekItems = state.schedule.filter(i => viewedWeekDates.includes(i.date));
+      const viewedRunsCount = viewedWeekItems.filter(i => i.type === 'run').length;
+      const viewedLiftsCount = viewedWeekItems.filter(i => i.type === 'lift').length;
 
-      const weekStart = weekDates[0];
-      const weekEnd = weekDates[6];
+      const planHeading = planWeekOffset === 0 ? "This Week's Plan"
+        : (planWeekOffset === 1 ? "Next Week's Plan"
+        : (planWeekOffset === -1 ? "Last Week's Plan" : "Weekly Plan"));
+
+      const currentWeekDates = getWeekDates(today);
+      const weekStart = currentWeekDates[0];
+      const weekEnd = currentWeekDates[6];
       const kmThisWk = state.runs
         .filter(r => r.date >= weekStart && r.date <= weekEnd)
         .reduce((s, r) => s + (Number(r.distanceKm) || 0), 0);
@@ -1551,32 +1665,61 @@
           </div>
         </section>
 
-        <!-- This Week's Plan -->
+        <!-- Multi-Week Plan Card -->
         <section class="glass-card rounded-3xl p-5 space-y-4">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold tracking-wider uppercase text-slate-400">This Week's Plan</span>
-            <button onclick="openAddScheduleModal('${selectedPlanDate}')" class="text-xs font-bold text-emerald-400 hover:text-emerald-300">
-              + Schedule
-            </button>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-bold tracking-wider uppercase text-slate-400">${planHeading}</span>
+                ${planWeekOffset !== 0 ? `
+                  <button onclick="resetPlanWeek()" class="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">
+                    Today
+                  </button>
+                ` : ''}
+              </div>
+              <div class="text-[11px] text-slate-500 font-medium mt-0.5">
+                ${formatWeekRange(viewedWeekDates)} • ${viewedRunsCount} run${viewedRunsCount === 1 ? '' : 's'}, ${viewedLiftsCount} lift${viewedLiftsCount === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <button onclick="shiftPlanWeek(-1)" title="Previous week"
+                class="w-8 h-8 rounded-xl sub-card flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition">
+                <i data-lucide="chevron-left" class="w-4 h-4"></i>
+              </button>
+              <button onclick="shiftPlanWeek(1)" title="Next week"
+                class="w-8 h-8 rounded-xl sub-card flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition">
+                <i data-lucide="chevron-right" class="w-4 h-4"></i>
+              </button>
+              <button onclick="openAddScheduleModal('${selectedPlanDate}')"
+                class="px-2.5 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-bold hover:bg-emerald-500/25 active:scale-95 transition">
+                + Add
+              </button>
+            </div>
           </div>
 
           <div class="grid grid-cols-7 gap-1.5">
-            ${weekDates.map((d, idx) => {
+            ${viewedWeekDates.map((d, idx) => {
               const isSel = d === selectedPlanDate;
+              const isToday = d === today;
               const dayNum = Number(d.slice(8, 10));
               const items = state.schedule.filter(i => i.date === d);
+              const hasRun = items.some(i => i.type === 'run');
+              const hasLift = items.some(i => i.type === 'lift');
               const allDone = items.length > 0 && items.every(isPlanItemCompleted);
-              const hasAny = items.length > 0;
               return `
                 <button onclick="selectPlanDay('${d}')"
-                  class="flex flex-col items-center py-2.5 rounded-2xl transition ${
-                    isSel ? 'bg-emerald-500 text-slate-950 font-bold shadow-lg shadow-emerald-500/25' : 'sub-card text-slate-300'
+                  class="flex flex-col items-center py-2.5 rounded-2xl transition border ${
+                    isSel
+                      ? 'bg-emerald-500 text-slate-950 font-bold border-emerald-400 shadow-lg shadow-emerald-500/25'
+                      : (isToday ? 'sub-card text-emerald-300 border-emerald-500/40' : 'sub-card text-slate-300 border-transparent')
                   }">
                   <span class="text-[10px] ${isSel ? 'text-slate-900' : 'text-slate-400'}">${dayLetters[idx]}</span>
                   <span class="text-sm font-bold mt-0.5">${dayNum}</span>
-                  <span class="w-1.5 h-1.5 rounded-full mt-1 ${
-                    hasAny ? (allDone ? (isSel ? 'bg-slate-950' : 'bg-emerald-400') : (isSel ? 'bg-slate-950/70' : 'bg-cyan-400')) : 'bg-transparent'
-                  }"></span>
+                  <div class="flex items-center gap-0.5 mt-1 h-1.5">
+                    ${hasRun ? `<span class="w-1.5 h-1.5 rounded-full ${allDone ? (isSel ? 'bg-slate-950' : 'bg-emerald-400') : (isSel ? 'bg-slate-950/75' : 'bg-cyan-400')}"></span>` : ''}
+                    ${hasLift ? `<span class="w-1.5 h-1.5 rounded-full ${isSel ? 'bg-slate-950' : 'bg-amber-400'}"></span>` : ''}
+                  </div>
                 </button>
               `;
             }).join('')}
@@ -1585,7 +1728,7 @@
           <div class="space-y-2.5">
             ${selectedItems.length === 0 ? `
               <div class="sub-card rounded-2xl p-4 text-center text-xs text-slate-400">
-                Rest day — tap <span class="text-emerald-400 font-semibold">+ Schedule</span> to add a run or lift.
+                Rest day (${prettyDate(selectedPlanDate)}) — tap <span class="text-emerald-400 font-semibold">+ Add</span> to schedule a lift or run.
               </div>
             ` : selectedItems.map(item => {
               const done = isPlanItemCompleted(item);
@@ -1613,6 +1756,14 @@
               `;
             }).join('')}
           </div>
+
+          ${viewedLiftsCount === 0 ? `
+            <button onclick="autoPlanLiftsForViewedWeek()"
+              class="w-full py-2.5 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+              Auto-Plan Lifts Around ${planWeekOffset === 1 ? "Next Week's" : "This Week's"} Runs
+            </button>
+          ` : ''}
         </section>
 
         <!-- Weekly Snapshot Grid -->
@@ -1656,6 +1807,10 @@
     }
 
     function openAddScheduleModal(dateStr) {
+      const hasRunThatDay = state.schedule.some(i => i.date === dateStr && i.type === 'run');
+      const defaultType = hasRunThatDay ? 'lift' : 'lift';
+      const routines = state.routines && state.routines.length > 0 ? state.routines : DEFAULT_ROUTINES;
+
       openModal('Schedule Workout', `
         <div class="space-y-3">
           <div>
@@ -1664,20 +1819,42 @@
           </div>
           <div>
             <label class="text-xs font-bold uppercase text-slate-400">Type</label>
-            <select id="sched-type" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm">
-              <option value="run">Run</option>
-              <option value="lift">Lift / Strength</option>
+            <select id="sched-type" onchange="toggleSchedRoutineChips()" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm">
+              <option value="lift" ${defaultType === 'lift' ? 'selected' : ''}>Lift / Strength</option>
+              <option value="run" ${defaultType === 'run' ? 'selected' : ''}>Run</option>
             </select>
+          </div>
+          <div id="sched-routine-chips" class="space-y-1.5">
+            <div class="text-[11px] font-bold uppercase text-slate-400">Quick-Pick Routine</div>
+            <div class="flex flex-wrap gap-1.5">
+              ${routines.map(r => `
+                <button type="button" onclick="pickScheduleRoutine('${escapeHtml(r.name)}')"
+                  class="px-3 py-1.5 rounded-xl sub-card text-xs font-bold text-amber-300 border border-amber-400/25 active:scale-95 transition">
+                  🏋️ ${escapeHtml(r.name)}
+                </button>
+              `).join('')}
+            </div>
           </div>
           <div>
             <label class="text-xs font-bold uppercase text-slate-400">Workout Title</label>
-            <input id="sched-title" type="text" placeholder="e.g. 10km Tempo or Push Day" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
+            <input id="sched-title" type="text" placeholder="e.g. Push — Upper A or 10km Tempo" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
           </div>
           <button onclick="saveNewScheduleItem()" class="w-full py-3 rounded-2xl bg-emerald-500 text-slate-950 font-bold text-sm">
             Add to Plan
           </button>
         </div>
       `);
+    }
+
+    function toggleSchedRoutineChips() {
+      const type = document.getElementById('sched-type').value;
+      const box = document.getElementById('sched-routine-chips');
+      if (box) box.style.display = type === 'lift' ? 'block' : 'none';
+    }
+
+    function pickScheduleRoutine(name) {
+      const inp = document.getElementById('sched-title');
+      if (inp) inp.value = name;
     }
 
     function saveNewScheduleItem() {
