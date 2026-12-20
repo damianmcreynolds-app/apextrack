@@ -1,0 +1,12 @@
+{
+  "version": "2.34",
+  "semver": "2.34.0",
+  "buildNumber": 34,
+  "nativeVersion": 3,
+  "tag": "v2.34",
+  "otaFile": "bundle-2.34.0.zip",
+  "otaUrl": "https://raw.githubusercontent.com/damianmcreynolds-app/apextrack/ota-bundles/bundle-2.34.0.zip",
+  "checksum": "cb30ee019ba407240283db9b8a724754f32dd2db7ef9b99decf9354a7902fbc3",
+  "apkFile": "ApexTrack-v2.34.apk",
+  "publishedAt": "2026-12-20T19:30:26Z"
+}
