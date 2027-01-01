@@ -1,0 +1,12 @@
+{
+  "version": "2.35",
+  "semver": "2.35.0",
+  "buildNumber": 35,
+  "nativeVersion": 3,
+  "tag": "v2.35",
+  "otaFile": "bundle-2.35.0.zip",
+  "otaUrl": "https://raw.githubusercontent.com/damianmcreynolds-app/apextrack/ota-bundles/bundle-2.35.0.zip",
+  "checksum": "a293989054338c69bf905346233642ab49bcd4877ea2e9ca8bb21c3bff4157af",
+  "apkFile": "ApexTrack-v2.35.apk",
+  "publishedAt": "2027-01-01T23:31:58Z"
+}
