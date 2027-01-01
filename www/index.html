@@ -8,6 +8,41 @@
   <!-- App metadata injected during GitHub Actions build -->
   <script src="./app-meta.js" onerror="void 0"></script>
 
+  <!-- Direct HTML Instant OTA Bootstrapper (zero-zip, crash-safe, 100% offline-cached) -->
+  <script>
+    (function () {
+      if (window.__APEXTRACK_OTA_APPLIED__) return;
+      try {
+        var raw = localStorage.getItem('apextrack_ota_bundle');
+        if (!raw) return;
+        var ota = JSON.parse(raw);
+        var builtInBuild = Number((window.APEXTRACK_META && window.APEXTRACK_META.buildNumber) || 0);
+        if (!ota || !ota.html || Number(ota.buildNumber || 0) <= builtInBuild) {
+          localStorage.removeItem('apextrack_ota_bundle');
+          return;
+        }
+        // Crash-loop guard: if a previous OTA boot failed to finish, roll back cleanly to APK
+        if (sessionStorage.getItem('apextrack_ota_boot_pending') === String(ota.buildNumber)) {
+          localStorage.removeItem('apextrack_ota_bundle');
+          sessionStorage.removeItem('apextrack_ota_boot_pending');
+          return;
+        }
+        sessionStorage.setItem('apextrack_ota_boot_pending', String(ota.buildNumber));
+        window.__APEXTRACK_OTA_APPLIED__ = true;
+        window.__APEXTRACK_OTA_META__ = {
+          version: ota.version,
+          semver: ota.semver,
+          buildNumber: Number(ota.buildNumber)
+        };
+        document.open();
+        document.write(ota.html);
+        document.close();
+      } catch (e) {
+        try { localStorage.removeItem('apextrack_ota_bundle'); } catch (_) {}
+      }
+    })();
+  </script>
+
   <!-- Offline-first vendor assets with dynamic CDN fallback for browser preview -->
   <script>
     function applyTailwindConfig() {
@@ -197,12 +232,12 @@
        1. APP METADATA & CONSTANTS
     ========================================================================= */
     const APP_META = Object.assign({
-      version: '2.32',
-      semver: '2.32.0',
-      buildNumber: 32,
+      version: '2.35',
+      semver: '2.35.0',
+      buildNumber: 35,
       repo: 'damianmcreynolds-app/apextrack',
       nativeVersion: 3
-    }, window.APEXTRACK_META || {});
+    }, window.APEXTRACK_META || {}, window.__APEXTRACK_OTA_META__ || {});
 
     const STORAGE_KEY = 'apextrack_v2_state';
     const MEAL_TYPES = [
@@ -211,6 +246,9 @@
       { id: 'dinner', label: 'Dinner', icon: 'utensils' },
       { id: 'snacks', label: 'Snacks', icon: 'apple' }
     ];
+
+    const WEGOVY_DOSES = ['0.25 mg', '0.5 mg', '1.0 mg', '1.7 mg', '2.4 mg'];
+    const INJECTION_SITES = ['Left Abdomen', 'Right Abdomen', 'Left Thigh', 'Right Thigh'];
 
     // UK Supermarket & Athlete Staples (per 100g)
     const UK_FOOD_DB = [
@@ -290,6 +328,10 @@
           gymWeightUnit: 'kg',
           distanceScaledFueling: true,
           fallbackRunKcal: 300,
+          minFuelFloor: 1500,
+          waterGoalMl: 3000,
+          glp1Enabled: true,
+          glp1Dose: '0.25 mg',
           runnaUrl: '',
           garminToken: '',
           healthConnectLinked: false
@@ -297,6 +339,8 @@
         garminAccessToken: '',
         garminAccessTokenExp: 0,
         foodLogs: {},
+        hydrationLogs: {},
+        glp1Logs: [],
         customMeals: [],
         foodFreq: {},
         routines: JSON.parse(JSON.stringify(DEFAULT_ROUTINES)),
@@ -314,7 +358,8 @@
     let planWeekOffset = 0;
     let selectedPlanDate = todayStr();
     let selectedFoodDate = todayStr();
-    let weightChartMode = 'weight';
+    let weightChartMode = 'weight'; // 'weight' | 'lean' | 'bf'
+    let weightChartRange = 30; // 30 | 90 | 9999
     let weightChartInstance = null;
     let exerciseChartInstance = null;
 
@@ -341,6 +386,14 @@
       const dt = new Date(y, m - 1, d);
       dt.setDate(dt.getDate() + delta);
       return formatDateLocal(dt);
+    }
+
+    function daysBetween(startDateStr, endDateStr) {
+      const [y1, m1, d1] = startDateStr.split('-').map(Number);
+      const [y2, m2, d2] = endDateStr.split('-').map(Number);
+      const t1 = new Date(y1, m1 - 1, d1).getTime();
+      const t2 = new Date(y2, m2 - 1, d2).getTime();
+      return Math.round((t2 - t1) / 86400000);
     }
 
     function prettyDate(dateStr) {
@@ -381,6 +434,17 @@
 
       if (raw.foodLogs && typeof raw.foodLogs === 'object') {
         state.foodLogs = Object.assign({}, state.foodLogs, raw.foodLogs);
+      }
+      if (raw.hydrationLogs && typeof raw.hydrationLogs === 'object') {
+        state.hydrationLogs = Object.assign({}, state.hydrationLogs, raw.hydrationLogs);
+      }
+      if (Array.isArray(raw.glp1Logs) && raw.glp1Logs.length) {
+        const seen = new Set((state.glp1Logs || []).map(g => g.id || `${g.date}_${g.dose}`));
+        raw.glp1Logs.forEach(g => {
+          const k = g.id || `${g.date}_${g.dose}`;
+          if (!seen.has(k)) state.glp1Logs.push(g);
+        });
+        state.glp1Logs.sort((a, b) => b.date.localeCompare(a.date));
       }
       if (Array.isArray(raw.customMeals) && raw.customMeals.length) {
         state.customMeals = raw.customMeals;
@@ -428,8 +492,11 @@
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          state = Object.assign(defaultState(), parsed);
-          state.settings = Object.assign(defaultState().settings, parsed.settings || {});
+          const def = defaultState();
+          state = Object.assign(def, parsed);
+          state.settings = Object.assign({}, def.settings, parsed.settings || {});
+          if (!state.hydrationLogs) state.hydrationLogs = {};
+          if (!Array.isArray(state.glp1Logs)) state.glp1Logs = [];
         } catch (e) {
           console.warn('Corrupt state, starting fresh', e);
         }
@@ -543,8 +610,87 @@
     }
 
     /* =========================================================================
-       4. DISTANCE-SCALED RUN FUELING (#15) & NUTRITION MATH
+       4. BODY COMP, HYDRATION, WEGOVY & NUTRITION MATH
     ========================================================================= */
+    function getBodyComp(weightEntry) {
+      if (!weightEntry || !weightEntry.weightLbs || !weightEntry.bodyFat || weightEntry.bodyFat <= 0 || weightEntry.bodyFat >= 65) {
+        return null;
+      }
+      const fatLbs = Number((weightEntry.weightLbs * (weightEntry.bodyFat / 100)).toFixed(1));
+      const leanLbs = Number((weightEntry.weightLbs - fatLbs).toFixed(1));
+      return { fatLbs, leanLbs };
+    }
+
+    function getHydration(dateStr) {
+      if (!state.hydrationLogs) state.hydrationLogs = {};
+      if (!state.hydrationLogs[dateStr]) {
+        state.hydrationLogs[dateStr] = { ml: 0, electrolytes: 0 };
+      }
+      return state.hydrationLogs[dateStr];
+    }
+
+    function getHydrationGoalMl(dateStr) {
+      const base = Math.max(1500, Number(state.settings.waterGoalMl) || 3000);
+      const hasRun = state.runs.some(r => r.date === dateStr) || state.schedule.some(p => p.date === dateStr && p.type === 'run');
+      return hasRun ? base + 500 : base;
+    }
+
+    function addWater(dateStr, deltaMl) {
+      const h = getHydration(dateStr);
+      h.ml = Math.max(0, (Number(h.ml) || 0) + deltaMl);
+      saveState();
+      renderAll();
+    }
+
+    function toggleElectrolyte(dateStr, delta = 1) {
+      const h = getHydration(dateStr);
+      h.electrolytes = Math.max(0, (Number(h.electrolytes) || 0) + delta);
+      saveState();
+      renderAll();
+    }
+
+    function getLatestGlp1Status() {
+      const logs = [...(state.glp1Logs || [])].sort((a, b) => b.date.localeCompare(a.date));
+      if (logs.length === 0) return null;
+      const latest = logs[0];
+      const daysSince = Math.max(0, daysBetween(latest.date, todayStr()));
+      const dayNumber = daysSince + 1; // Day 1 = injection day
+      const nextDueDate = addDays(latest.date, 7);
+
+      let phaseLabel = '';
+      let phaseColor = 'text-cyan-300';
+      if (daysSince <= 2) {
+        phaseLabel = 'Peak suppression window — prioritise protein & fluids';
+        phaseColor = 'text-violet-300';
+      } else if (daysSince <= 4) {
+        phaseLabel = 'Steady phase — keep protein & hydration consistent';
+        phaseColor = 'text-cyan-300';
+      } else if (daysSince === 5) {
+        phaseLabel = 'Appetite easing — ideal window for Long Run / carb fueling';
+        phaseColor = 'text-emerald-300';
+      } else if (daysSince === 6) {
+        phaseLabel = 'Next shot due tomorrow';
+        phaseColor = 'text-amber-300';
+      } else {
+        phaseLabel = daysSince === 7 ? 'Weekly shot due today!' : `Weekly shot overdue by ${daysSince - 7}d`;
+        phaseColor = 'text-amber-400';
+      }
+
+      const lastSiteIdx = INJECTION_SITES.indexOf(latest.site);
+      const nextSite = INJECTION_SITES[(lastSiteIdx + 1) % INJECTION_SITES.length];
+
+      return {
+        latest,
+        daysSince,
+        dayNumber,
+        nextDueDate,
+        phaseLabel,
+        phaseColor,
+        nextSite,
+        isDue: daysSince >= 7
+      };
+    }
+
     function getDayFoodLog(dateStr) {
       if (!state.foodLogs[dateStr]) {
         state.foodLogs[dateStr] = { breakfast: [], lunch: [], dinner: [], snacks: [], unlogged: false };
@@ -648,6 +794,52 @@
       };
     }
 
+    // Immediate weight-responsive calorie estimate (uses Lean Mass Katch-McArdle if BF% is present, else total weight)
+    function getWeightBasedKcalEstimate() {
+      const sorted = [...state.weights].filter(w => w.weightLbs > 0).sort((a, b) => b.date.localeCompare(a.date));
+      if (sorted.length === 0) return null;
+      const latest = sorted[0];
+      const comp = getBodyComp(latest);
+      const weightKg = latest.weightLbs * 0.45359237;
+
+      // Base non-run daily expenditure (since runs are added separately via Distance-Scaled Run Fueling)
+      let baseMaintenance = 0;
+      let method = 'Scale Weight';
+      if (comp && comp.leanLbs > 0) {
+        const leanKg = comp.leanLbs * 0.45359237;
+        const bmr = 370 + (21.6 * leanKg);
+        baseMaintenance = Math.round(bmr * 1.35); // light daily + lifting baseline (runs scaled on top)
+        method = 'Lean Mass';
+      } else {
+        baseMaintenance = Math.round(weightKg * 28.5);
+      }
+
+      const floor = Math.max(1400, Number(state.settings.minFuelFloor) || 1500);
+      const goalLbs = toLbs(state.settings.goalWeight);
+      let suggestedBase = baseMaintenance;
+      let mode = 'Maintenance';
+      if (goalLbs > 0 && latest.weightLbs > goalLbs + 1) {
+        suggestedBase = Math.max(floor, baseMaintenance - 450);
+        mode = 'Fat Loss';
+      } else if (goalLbs > 0 && latest.weightLbs < goalLbs - 1) {
+        suggestedBase = baseMaintenance + 250;
+        mode = 'Lean Gain';
+      }
+
+      // Suggested protein floor: ~1g per lb of lean mass (or 0.85g/lb goal/current weight), capped sensibly
+      const suggestedProtein = comp
+        ? Math.min(220, Math.max(130, Math.round(comp.leanLbs * 1.05 / 5) * 5))
+        : Math.min(220, Math.max(130, Math.round((goalLbs > 0 ? goalLbs : latest.weightLbs) * 0.85 / 5) * 5));
+
+      return {
+        baseMaintenance: Math.round(baseMaintenance / 10) * 10,
+        suggestedBase: Math.round(suggestedBase / 10) * 10,
+        suggestedProtein,
+        method,
+        mode
+      };
+    }
+
     function calculateAdaptiveTDEE() {
       const sortedWeights = [...state.weights].filter(w => w.weightLbs > 0).sort((a, b) => a.date.localeCompare(b.date));
       if (sortedWeights.length < 2) return null;
@@ -681,10 +873,11 @@
       const estimatedTdee = Math.round(avgIntake - dailyEnergyDelta);
       if (estimatedTdee < 1300 || estimatedTdee > 5500) return null;
 
+      const safeFloor = Math.max(1400, Number(state.settings.minFuelFloor) || 1500);
       let suggestedBase = estimatedTdee;
       const goalLbs = toLbs(state.settings.goalWeight);
       if (goalLbs > 0) {
-        if (lastW.weightLbs > goalLbs + 1) suggestedBase = Math.max(1600, estimatedTdee - 400);
+        if (lastW.weightLbs > goalLbs + 1) suggestedBase = Math.max(safeFloor, estimatedTdee - 400);
         else if (lastW.weightLbs < goalLbs - 1) suggestedBase = estimatedTdee + 250;
       }
 
@@ -955,7 +1148,7 @@
     }
 
     /* =========================================================================
-       8. ZERO-REDIRECT INSTANT OTA UPDATER
+       8. DIRECT HTML INSTANT OTA UPDATER
     ========================================================================= */
     async function checkForOtaUpdates(manual = false) {
       if (manual) showToast('Checking for updates...', 'info');
@@ -992,14 +1185,12 @@
 
         if (remoteBuild > localBuild) {
           const rawSemver = manifest.semver || (String(manifest.version || '').split('.').length === 2 ? `${manifest.version}.0` : String(manifest.version || '2.0.0'));
-          const directOtaUrl = manifest.otaUrl || `https://raw.githubusercontent.com/${APP_META.repo}/ota-bundles/${manifest.otaFile || `bundle-${rawSemver}.zip`}`;
           availableUpdate = {
             version: manifest.version,
             semver: rawSemver,
             buildNumber: remoteBuild,
             tag: manifest.tag,
             needsApk: remoteNative > localNative,
-            otaUrl: directOtaUrl,
             apkUrl: `https://github.com/${APP_META.repo}/releases/download/${manifest.tag}/${manifest.apkFile}`
           };
           renderOtaBanner();
@@ -1023,7 +1214,7 @@
         return;
       }
       el.classList.remove('hidden');
-      const sub = availableUpdate.needsApk ? 'Native APK update required' : '2-second Instant OTA update';
+      const sub = availableUpdate.needsApk ? 'Native APK update required' : '1-second Instant OTA update';
       const btnText = updateBusy ? 'Updating...' : (availableUpdate.needsApk ? 'Get APK' : 'Update');
       el.innerHTML = `
         <div class="rounded-2xl bg-emerald-500/15 border border-emerald-500/35 px-4 py-2.5 flex items-center justify-between gap-3">
@@ -1056,23 +1247,29 @@
         window.open(availableUpdate.apkUrl, '_blank');
         return;
       }
-      const cap = getCap();
-      const Updater = cap && cap.Plugins && cap.Plugins.CapacitorUpdater;
-      if (!Updater) {
-        showToast('Instant OTA works inside the Android app — opening APK', 'info');
-        window.open(availableUpdate.apkUrl, '_blank');
-        return;
-      }
 
       updateBusy = true;
       renderOtaBanner();
       try {
         showToast(`Downloading v${availableUpdate.version}...`, 'info');
-        const bundle = await Updater.download({
-          url: availableUpdate.otaUrl,
-          version: String(availableUpdate.semver || `${availableUpdate.version}.0`)
-        });
-        await Updater.set(bundle);
+        const htmlUrl = `https://raw.githubusercontent.com/${APP_META.repo}/main/www/index.html?t=${Date.now()}`;
+        const res = await nativeHttpGet(htmlUrl, { 'Accept': 'text/html, */*' });
+        const html = typeof res.text === 'string' ? res.text : '';
+
+        if (!res.ok || !html.includes('<!DOCTYPE html>') || !html.includes('bootApp')) {
+          throw new Error(`HTTP ${res.status || 'Network'} (invalid bundle)`);
+        }
+
+        localStorage.setItem('apextrack_ota_bundle', JSON.stringify({
+          version: availableUpdate.version,
+          semver: availableUpdate.semver,
+          buildNumber: availableUpdate.buildNumber,
+          html: html,
+          installedAt: Date.now()
+        }));
+        sessionStorage.removeItem('apextrack_ota_boot_pending');
+        showToast(`Updated to v${availableUpdate.version}! Reloading...`, 'success');
+        setTimeout(() => window.location.reload(), 350);
       } catch (e) {
         const errMsg = (e && (e.message || e.errorMessage)) ? String(e.message || e.errorMessage) : String(e || 'Unknown error');
         updateBusy = false;
@@ -1335,14 +1532,14 @@
         state.settings.healthConnectLinked = true;
 
         const endDate = new Date().toISOString();
-        const startDate = new Date(Date.now() - 90 * 86400000).toISOString();
+        const startDate = new Date(Date.now() - 120 * 86400000).toISOString();
         const readFn = Health.readSamples || Health.querySamples || Health.queryHKitSampleType;
         if (!readFn) throw new Error('Health plugin reader unavailable');
 
-        const wRes = await readFn.call(Health, { dataType: 'weight', startDate, endDate, limit: 200 });
+        const wRes = await readFn.call(Health, { dataType: 'weight', startDate, endDate, limit: 300 });
         let bfRes = { samples: [] };
         try {
-          bfRes = await readFn.call(Health, { dataType: 'bodyFat', startDate, endDate, limit: 200 });
+          bfRes = await readFn.call(Health, { dataType: 'bodyFat', startDate, endDate, limit: 300 });
         } catch (_) {}
 
         const bfByDate = {};
@@ -1406,7 +1603,7 @@
     }
 
     /* =========================================================================
-       10. CAMERA BARCODE SCANNER (#3) & OPENFOODFACTS LOOKUP
+       10. CAMERA BARCODE SCANNER & OPENFOODFACTS LOOKUP
     ========================================================================= */
     async function scanBarcodeForMeal(mealId = 'snacks') {
       const cap = getCap();
@@ -1484,7 +1681,94 @@
     }
 
     /* =========================================================================
-       11. RENDER: HOME TAB (WITH MULTI-WEEK PLANNER & AUTO-PLAN LIFTS)
+       11. WEGOVY / GLP-1 MODALS
+    ========================================================================= */
+    function openGlp1Modal() {
+      const status = getLatestGlp1Status();
+      const defaultDose = (status && status.latest && status.latest.dose) || state.settings.glp1Dose || '0.25 mg';
+      const defaultSite = (status && status.nextSite) || INJECTION_SITES[0];
+      const logs = [...(state.glp1Logs || [])].sort((a, b) => b.date.localeCompare(a.date));
+
+      openModal('Wegovy Shot Tracker', `
+        <div class="space-y-4">
+          <div class="space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-[11px] font-bold uppercase text-slate-400">Shot Date</label>
+                <input id="glp-date" type="date" value="${todayStr()}" class="input-field w-full mt-1 px-3 py-2.5 rounded-xl text-sm" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold uppercase text-slate-400">Dose</label>
+                <select id="glp-dose" class="input-field w-full mt-1 px-3 py-2.5 rounded-xl text-sm font-bold">
+                  ${WEGOVY_DOSES.map(d => `<option value="${d}" ${d === defaultDose ? 'selected' : ''}>${d}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400">Injection Site (Auto-Rotated)</label>
+              <select id="glp-site" class="input-field w-full mt-1 px-3 py-2.5 rounded-xl text-sm">
+                ${INJECTION_SITES.map(s => `<option value="${s}" ${s === defaultSite ? 'selected' : ''}>${s}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400">Notes (optional)</label>
+              <input id="glp-notes" type="text" placeholder="e.g. Morning shot, felt good" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
+            </div>
+            <button onclick="saveGlp1Shot()" class="w-full py-3 rounded-2xl bg-violet-500 text-white font-bold text-sm shadow-lg shadow-violet-500/20">
+              Log Weekly Shot
+            </button>
+          </div>
+
+          <div class="border-t border-white/10 pt-3 space-y-2">
+            <div class="text-xs font-bold uppercase tracking-wider text-slate-400">Shot History</div>
+            ${logs.length === 0 ? `
+              <div class="text-xs text-slate-400 text-center py-3">No shots logged yet.</div>
+            ` : logs.slice(0, 12).map(g => `
+              <div class="sub-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-bold">${escapeHtml(g.dose)} <span class="text-slate-400 font-normal">• ${prettyDate(g.date)}</span></div>
+                  <div class="text-[11px] text-slate-400 truncate">${escapeHtml(g.site || '')}${g.notes ? ` • ${escapeHtml(g.notes)}` : ''}</div>
+                </div>
+                <button onclick="deleteGlp1Shot('${g.id}')" class="p-1.5 text-slate-500 hover:text-rose-400 shrink-0">
+                  <i data-lucide="trash-2" class="w-4 h-4"></i>
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    function saveGlp1Shot() {
+      const date = document.getElementById('glp-date').value || todayStr();
+      const dose = document.getElementById('glp-dose').value || '0.25 mg';
+      const site = document.getElementById('glp-site').value || INJECTION_SITES[0];
+      const notes = (document.getElementById('glp-notes').value || '').trim();
+
+      state.settings.glp1Dose = dose;
+      state.glp1Logs.push({
+        id: `glp_${Date.now()}`,
+        date,
+        dose,
+        site,
+        notes
+      });
+      state.glp1Logs.sort((a, b) => b.date.localeCompare(a.date));
+      saveState();
+      closeModal();
+      showToast(`Logged Wegovy ${dose} (${site})`, 'success');
+      renderAll();
+    }
+
+    function deleteGlp1Shot(id) {
+      state.glp1Logs = state.glp1Logs.filter(g => g.id !== id);
+      saveState();
+      openGlp1Modal();
+      renderAll();
+    }
+
+    /* =========================================================================
+       12. RENDER: HOME TAB (FUEL + PROTEIN PRIORITY + WEGOVY + HYDRATION + MULTI-WEEK PLANNER)
     ========================================================================= */
     function getWeekDates(anchorStr) {
       const [y, m, d] = anchorStr.split('-').map(Number);
@@ -1527,7 +1811,6 @@
       const usedLiftTitles = new Set(existingLifts.map(l => normalizeTitleKey(l.title)));
       const routinesToPlace = routines.filter(r => !usedLiftTitles.has(normalizeTitleKey(r.name))).slice(0, needed);
 
-      // Score each day in the viewed week (higher = better day for lifting)
       const candidates = weekDates.map((d, idx) => {
         const items = state.schedule.filter(i => i.date === d);
         const hasLift = items.some(i => i.type === 'lift');
@@ -1538,8 +1821,8 @@
         if (hasLift) score = -100;
         else if (isLongRun) score = 10;
         else if (isHardRun) score = 45;
-        else if (runs.length > 0) score = 75; // Easy run day
-        else score = 95; // Rest day from running
+        else if (runs.length > 0) score = 75;
+        else score = 95;
         return { date: d, idx, score, isLongRun };
       }).filter(c => c.score > 0);
 
@@ -1554,11 +1837,9 @@
         for (const c of candidates) {
           if (chosenDates.has(c.date)) continue;
           let adjScore = c.score;
-          // Prefer spacing lifts out (avoid adjacent lift days if possible)
           const prevDay = addDays(c.date, -1);
           const nextDay = addDays(c.date, 1);
           if (chosenDates.has(prevDay) || chosenDates.has(nextDay)) adjScore -= 25;
-          // Keep Leg day away from Long Run day and the day right before Long Run
           if (isLegDay) {
             const nextItems = state.schedule.filter(i => i.date === nextDay && i.type === 'run');
             if (nextItems.some(r => r.tag === 'Long Run')) adjScore -= 40;
@@ -1597,6 +1878,13 @@
       const totals = getDayTotals(today);
       const left = targets.kcal - totals.kcal;
       const pct = Math.min(100, Math.round((totals.kcal / Math.max(1, targets.kcal)) * 100));
+      const proteinPct = Math.min(100, Math.round((totals.p / Math.max(1, targets.protein)) * 100));
+      const proteinHit = totals.p >= targets.protein;
+
+      const hyd = getHydration(today);
+      const hydGoal = getHydrationGoalMl(today);
+      const hydPct = Math.min(100, Math.round((hyd.ml / Math.max(1, hydGoal)) * 100));
+      const glpStatus = state.settings.glp1Enabled ? getLatestGlp1Status() : null;
 
       const viewedWeekDates = getWeekDates(addDays(today, planWeekOffset * 7));
       if (!viewedWeekDates.includes(selectedPlanDate)) {
@@ -1621,10 +1909,11 @@
         .reduce((s, r) => s + (Number(r.distanceKm) || 0), 0);
       const liftsThisWk = state.workoutHistory
         .filter(w => w.date >= weekStart && w.date <= weekEnd).length;
-      const latestWeight = state.weights.length > 0 ? state.weights[0].weightLbs : null;
+      const latestWeightObj = state.weights.length > 0 ? state.weights[0] : null;
+      const latestComp = getBodyComp(latestWeightObj);
 
       return `
-        <!-- Daily Fuel Card -->
+        <!-- Daily Fuel & Protein Priority Card -->
         <section class="glass-card rounded-3xl p-5 space-y-4">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-bold tracking-wider uppercase text-slate-400">Daily Fuel</span>
@@ -1650,19 +1939,81 @@
           </div>
 
           <div class="grid grid-cols-3 gap-2.5">
-            <div class="sub-card rounded-2xl p-3 text-center">
-              <div class="text-[11px] font-semibold text-emerald-400">Protein</div>
+            <div class="sub-card rounded-2xl p-3 text-center ${proteinHit ? 'border-emerald-500/45 bg-emerald-500/10' : 'border-emerald-500/20'}">
+              <div class="text-[11px] font-bold text-emerald-400 flex items-center justify-center gap-1">
+                Protein ${proteinHit ? '✓' : '★'}
+              </div>
               <div class="text-sm font-bold mt-0.5">${totals.p}/${targets.protein}g</div>
+              <div class="w-full h-1 rounded-full bg-slate-800 mt-1.5 overflow-hidden">
+                <div class="h-full bg-emerald-400 rounded-full" style="width:${proteinPct}%"></div>
+              </div>
             </div>
             <div class="sub-card rounded-2xl p-3 text-center">
               <div class="text-[11px] font-semibold text-cyan-400">Carbs</div>
               <div class="text-sm font-bold mt-0.5">${totals.c}/${targets.carbs}g</div>
+              <div class="w-full h-1 rounded-full bg-slate-800 mt-1.5 overflow-hidden">
+                <div class="h-full bg-cyan-400 rounded-full" style="width:${Math.min(100, Math.round((totals.c / Math.max(1, targets.carbs)) * 100))}%"></div>
+              </div>
             </div>
             <div class="sub-card rounded-2xl p-3 text-center">
               <div class="text-[11px] font-semibold text-amber-400">Fat</div>
               <div class="text-sm font-bold mt-0.5">${totals.f}/${targets.fat}g</div>
+              <div class="w-full h-1 rounded-full bg-slate-800 mt-1.5 overflow-hidden">
+                <div class="h-full bg-amber-400 rounded-full" style="width:${Math.min(100, Math.round((totals.f / Math.max(1, targets.fat)) * 100))}%"></div>
+              </div>
             </div>
           </div>
+        </section>
+
+        <!-- Hydration & Wegovy Compact Strip -->
+        <section class="grid grid-cols-1 gap-3">
+          <!-- 1-Tap Hydration & Electrolytes -->
+          <div class="glass-card rounded-3xl p-4 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <i data-lucide="droplets" class="w-4 h-4 text-cyan-400"></i>
+                <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Hydration</span>
+                <span class="text-xs font-extrabold text-cyan-300">${(hyd.ml / 1000).toFixed(2)} / ${(hydGoal / 1000).toFixed(1)} L</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="addWater('${today}', -250)" title="Undo 250ml" class="w-7 h-7 rounded-xl sub-card text-slate-400 text-xs font-bold">−</button>
+                <button onclick="addWater('${today}', 250)" class="px-2.5 h-7 rounded-xl bg-cyan-500/15 text-cyan-300 text-[11px] font-bold active:scale-95 transition">+250ml</button>
+                <button onclick="addWater('${today}', 500)" class="px-2.5 h-7 rounded-xl bg-cyan-500 text-slate-950 text-[11px] font-bold active:scale-95 transition">+500ml</button>
+                <button onclick="toggleElectrolyte('${today}', 1)" title="Log Electrolytes"
+                  class="px-2 h-7 rounded-xl ${hyd.electrolytes > 0 ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40' : 'sub-card text-slate-400'} text-[11px] font-bold active:scale-95 transition">
+                  ⚡${hyd.electrolytes || 0}
+                </button>
+              </div>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-sky-400 transition-all duration-300" style="width:${hydPct}%"></div>
+            </div>
+          </div>
+
+          <!-- Wegovy / GLP-1 Weekly Tracker -->
+          ${state.settings.glp1Enabled ? `
+            <div class="glass-card rounded-3xl p-4 flex items-center justify-between gap-3 ${glpStatus && glpStatus.isDue ? 'border-amber-400/45 bg-amber-400/5' : 'border-violet-500/25'}">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-xs font-bold uppercase tracking-wider text-violet-300">Wegovy</span>
+                  ${glpStatus ? `
+                    <span class="px-2 py-0.5 rounded-lg bg-violet-500/20 text-violet-200 text-[10px] font-bold">
+                      ${escapeHtml(glpStatus.latest.dose)} • Day ${Math.min(glpStatus.dayNumber, 99)} of 7
+                    </span>
+                  ` : `
+                    <span class="px-2 py-0.5 rounded-lg sub-card text-slate-400 text-[10px] font-bold">Ready for Jan 5</span>
+                  `}
+                </div>
+                <div class="text-[11px] font-medium mt-1 ${glpStatus ? glpStatus.phaseColor : 'text-slate-400'}">
+                  ${glpStatus ? escapeHtml(glpStatus.phaseLabel) : 'Tap Log Shot when you take your first weekly dose'}
+                </div>
+              </div>
+              <button onclick="openGlp1Modal()"
+                class="px-3.5 py-2 rounded-2xl ${glpStatus && glpStatus.isDue ? 'bg-amber-400 text-slate-950' : 'bg-violet-500/20 text-violet-200 border border-violet-500/35'} text-xs font-bold shrink-0 active:scale-95 transition">
+                ${glpStatus ? (glpStatus.isDue ? 'Log Shot' : 'Tracker') : '+ Log Shot'}
+              </button>
+            </div>
+          ` : ''}
         </section>
 
         <!-- Multi-Week Plan Card -->
@@ -1780,8 +2131,10 @@
           </button>
           <button onclick="switchTab('weight')" class="glass-card rounded-3xl p-4 text-left active:scale-95 transition">
             <i data-lucide="scale" class="w-5 h-5 text-emerald-400 mb-2"></i>
-            <div class="text-2xl font-extrabold">${displayBodyWeight(latestWeight)}</div>
-            <div class="text-[11px] text-slate-400 font-medium">${state.settings.bodyWeightUnit} latest</div>
+            <div class="text-2xl font-extrabold">${displayBodyWeight(latestWeightObj && latestWeightObj.weightLbs)}</div>
+            <div class="text-[11px] text-slate-400 font-medium truncate">
+              ${latestComp ? `Lean ${displayBodyWeight(latestComp.leanLbs)}` : `${state.settings.bodyWeightUnit} latest`}
+            </div>
           </button>
         </section>
       `;
@@ -1807,8 +2160,6 @@
     }
 
     function openAddScheduleModal(dateStr) {
-      const hasRunThatDay = state.schedule.some(i => i.date === dateStr && i.type === 'run');
-      const defaultType = hasRunThatDay ? 'lift' : 'lift';
       const routines = state.routines && state.routines.length > 0 ? state.routines : DEFAULT_ROUTINES;
 
       openModal('Schedule Workout', `
@@ -1820,8 +2171,8 @@
           <div>
             <label class="text-xs font-bold uppercase text-slate-400">Type</label>
             <select id="sched-type" onchange="toggleSchedRoutineChips()" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm">
-              <option value="lift" ${defaultType === 'lift' ? 'selected' : ''}>Lift / Strength</option>
-              <option value="run" ${defaultType === 'run' ? 'selected' : ''}>Run</option>
+              <option value="lift" selected>Lift / Strength</option>
+              <option value="run">Run</option>
             </select>
           </div>
           <div id="sched-routine-chips" class="space-y-1.5">
@@ -1880,7 +2231,7 @@
     }
 
     /* =========================================================================
-       12. RENDER: FOOD TAB (#1, #2, #3, #4, #5, #15)
+       13. RENDER: FOOD TAB (DAY SWITCHER, SCAN, PROTEIN FLOOR, WEIGHT/TDEE TARGETS)
     ========================================================================= */
     function renderFood() {
       const log = getDayFoodLog(selectedFoodDate);
@@ -1888,11 +2239,17 @@
       const totals = getDayTotals(selectedFoodDate);
       const banking = getWeeklyBanking(selectedFoodDate);
       const tdee = calculateAdaptiveTDEE();
+      const weightEst = !tdee ? getWeightBasedKcalEstimate() : null;
       const frequents = getTopFrequentFoods(8);
       const pct = Math.min(100, Math.round((totals.kcal / Math.max(1, targets.kcal)) * 100));
+      const minFloor = Math.max(1400, Number(state.settings.minFuelFloor) || 1500);
+      const hasTrainingDay = state.runs.some(r => r.date === selectedFoodDate)
+        || state.workoutHistory.some(w => w.date === selectedFoodDate)
+        || state.schedule.some(p => p.date === selectedFoodDate);
+      const showLowFuelHint = !log.unlogged && totals.kcal > 0 && totals.kcal < minFloor && (hasTrainingDay || selectedFoodDate < todayStr());
 
       return `
-        <!-- #1 Day Switcher + #3 Camera Scan -->
+        <!-- Day Switcher + Camera Scan -->
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1 glass-card rounded-2xl p-1 flex-1">
             <button onclick="shiftFoodDate(-1)" class="w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:bg-white/5">
@@ -1911,7 +2268,7 @@
           </button>
         </div>
 
-        <!-- Daily Fuel Summary + #5 Takeaway Toggle -->
+        <!-- Daily Fuel Summary + Takeaway Toggle -->
         <section class="glass-card rounded-3xl p-4 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <div>
@@ -1931,12 +2288,21 @@
           </div>
 
           <div class="grid grid-cols-3 gap-2 text-center text-xs">
-            <div class="sub-card rounded-xl py-2"><span class="text-emerald-400 font-bold">P:</span> ${totals.p}/${targets.protein}g</div>
+            <div class="sub-card rounded-xl py-2 ${totals.p >= targets.protein ? 'border-emerald-500/45 bg-emerald-500/10' : 'border-emerald-500/20'}">
+              <span class="text-emerald-400 font-bold">P★:</span> ${totals.p}/${targets.protein}g
+            </div>
             <div class="sub-card rounded-xl py-2"><span class="text-cyan-400 font-bold">C:</span> ${totals.c}/${targets.carbs}g</div>
             <div class="sub-card rounded-xl py-2"><span class="text-amber-400 font-bold">F:</span> ${totals.f}/${targets.fat}g</div>
           </div>
 
-          <!-- #5 Weekly Calorie Banking -->
+          ${showLowFuelHint ? `
+            <div class="rounded-2xl bg-amber-400/10 border border-amber-400/30 px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
+              <i data-lucide="shield-alert" class="w-4 h-4 text-amber-400 shrink-0"></i>
+              <span>Min-fuel check: Aim for at least <b>${minFloor} kcal</b> & <b>${targets.protein}g protein</b> to protect muscle & run recovery.</span>
+            </div>
+          ` : ''}
+
+          <!-- Weekly Calorie Banking -->
           <div class="sub-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between text-xs">
             <span class="text-slate-400 font-medium">7-Day Bank (${banking.loggedDays}d logged)</span>
             <span class="font-bold ${banking.balance >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
@@ -1945,7 +2311,7 @@
           </div>
         </section>
 
-        <!-- #4 Adaptive TDEE Card -->
+        <!-- Adaptive TDEE (or Immediate Weight-Based Estimator before 2 weeks of logs) -->
         ${tdee ? `
           <section class="glass-card rounded-3xl p-4 flex items-center justify-between gap-3 border-cyan-500/25">
             <div>
@@ -1958,9 +2324,21 @@
               Set ${tdee.suggestedBase}
             </button>
           </section>
-        ` : ''}
+        ` : (weightEst && Math.abs(weightEst.suggestedBase - state.settings.baseKcal) >= 50 ? `
+          <section class="glass-card rounded-3xl p-4 flex items-center justify-between gap-3 border-emerald-500/25">
+            <div>
+              <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Weight-Scaled Estimate (${weightEst.method})</div>
+              <div class="text-sm font-bold mt-0.5">${weightEst.mode} Base: ${weightEst.suggestedBase} kcal/day</div>
+              <div class="text-[11px] text-slate-400">Adapts as your scale drops • Runs scale on top</div>
+            </div>
+            <button onclick="applyAdaptiveTarget(${weightEst.suggestedBase})"
+              class="px-3 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold shrink-0">
+              Set ${weightEst.suggestedBase}
+            </button>
+          </section>
+        ` : '')}
 
-        <!-- #2 Personal Frequent Foods Strip -->
+        <!-- Personal Frequent Foods Strip -->
         <section class="space-y-2">
           <div class="flex items-center justify-between px-1">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Quick Log — Your Frequents</span>
@@ -2350,7 +2728,7 @@
     }
 
     /* =========================================================================
-       13. RENDER: LIFT TAB (#7 Est. 1RM & PRs + #10 StrongLifts 90s / 3:00 Timer)
+       14. RENDER: LIFT TAB (Est. 1RM & PRs + StrongLifts 90s / 3:00 Timer)
     ========================================================================= */
     function getExerciseHistory(exName) {
       const key = exName.trim().toLowerCase();
@@ -2488,7 +2866,7 @@
           </div>
         </section>
 
-        <!-- #10 StrongLifts-style Count-Up 90s / 3:00 Rest Timer -->
+        <!-- StrongLifts-style Count-Up 90s / 3:00 Rest Timer -->
         <section id="rest-timer-bar" class="rounded-3xl p-3.5 border flex items-center justify-between gap-3 ${restTimer.running ? restColor : 'glass-card text-slate-300'}">
           <div class="flex items-center gap-3">
             <i data-lucide="timer" class="w-5 h-5"></i>
@@ -2770,7 +3148,7 @@
     }
 
     /* =========================================================================
-       14. RENDER: RUNS TAB (#11 Real Garmin Per-KM Splits + Sync Garmin Button)
+       15. RENDER: RUNS TAB (Real Garmin Per-KM Splits + Sync Garmin)
     ========================================================================= */
     function renderRuns() {
       const cutoff = addDays(todayStr(), -6);
@@ -2986,7 +3364,7 @@
     }
 
     /* =========================================================================
-       15. RENDER: WEIGHT TAB (Health Connect + 7-Day Rolling Avg + Chart)
+       16. RENDER: WEIGHT TAB (Health Connect + Lean Mass vs Fat Mass + Timeframe Zoom)
     ========================================================================= */
     function renderWeight() {
       const unit = state.settings.bodyWeightUnit || 'lbs';
@@ -2994,6 +3372,21 @@
       const latest = sorted[0] || null;
       const last7 = sorted.slice(0, 7);
       const avg7Lbs = last7.length > 0 ? last7.reduce((s, w) => s + w.weightLbs, 0) / last7.length : null;
+      const latestComp = getBodyComp(latest);
+
+      // Compute Lean Mass & Fat Mass delta vs earliest body-comp reading in last 30 days
+      const withComp = sorted.filter(w => getBodyComp(w) !== null);
+      let leanDeltaStr = '';
+      let fatDeltaStr = '';
+      if (withComp.length >= 2) {
+        const newestC = getBodyComp(withComp[0]);
+        const baselineC = getBodyComp(withComp[Math.min(withComp.length - 1, 13)]);
+        const mult = unit === 'kg' ? 0.45359237 : 1;
+        const lDiff = (newestC.leanLbs - baselineC.leanLbs) * mult;
+        const fDiff = (newestC.fatLbs - baselineC.fatLbs) * mult;
+        leanDeltaStr = `${lDiff >= 0 ? '+' : ''}${lDiff.toFixed(1)} ${unit}`;
+        fatDeltaStr = `${fDiff >= 0 ? '+' : ''}${fDiff.toFixed(1)} ${unit}`;
+      }
 
       return `
         <section class="glass-card rounded-3xl p-5 space-y-4">
@@ -3009,6 +3402,7 @@
             </div>
           </div>
 
+          <!-- Top 3 Core Stats -->
           <div class="grid grid-cols-3 gap-2.5 text-center">
             <div class="sub-card rounded-2xl p-3">
               <div class="text-[11px] text-slate-400 font-semibold">Latest</div>
@@ -3024,9 +3418,39 @@
             </div>
           </div>
 
-          <div class="flex gap-2">
-            <button onclick="setWeightChartMode('weight')" class="flex-1 py-1.5 rounded-xl text-xs font-bold ${weightChartMode === 'weight' ? 'bg-emerald-500 text-slate-950' : 'sub-card text-slate-400'}">Weight Trend</button>
-            <button onclick="setWeightChartMode('bf')" class="flex-1 py-1.5 rounded-xl text-xs font-bold ${weightChartMode === 'bf' ? 'bg-cyan-500 text-slate-950' : 'sub-card text-slate-400'}">Body Fat %</button>
+          <!-- Lean Mass vs Fat Mass Summary (Muscle Retention Check) -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="sub-card rounded-2xl p-3 flex items-center justify-between border-emerald-500/20">
+              <div>
+                <div class="text-[11px] text-emerald-400 font-bold">Lean Mass</div>
+                <div class="text-base font-extrabold mt-0.5">${latestComp ? `${displayBodyWeight(latestComp.leanLbs)} ${unit}` : '--'}</div>
+              </div>
+              ${leanDeltaStr ? `<span class="text-[11px] font-bold ${leanDeltaStr.startsWith('-') ? 'text-amber-400' : 'text-emerald-400'}">${leanDeltaStr}</span>` : ''}
+            </div>
+            <div class="sub-card rounded-2xl p-3 flex items-center justify-between border-amber-400/20">
+              <div>
+                <div class="text-[11px] text-amber-400 font-bold">Fat Mass</div>
+                <div class="text-base font-extrabold mt-0.5">${latestComp ? `${displayBodyWeight(latestComp.fatLbs)} ${unit}` : '--'}</div>
+              </div>
+              ${fatDeltaStr ? `<span class="text-[11px] font-bold ${fatDeltaStr.startsWith('-') ? 'text-emerald-400' : 'text-rose-400'}">${fatDeltaStr}</span>` : ''}
+            </div>
+          </div>
+
+          <!-- Chart Mode Switcher -->
+          <div class="grid grid-cols-3 gap-1.5">
+            <button onclick="setWeightChartMode('weight')" class="py-1.5 rounded-xl text-xs font-bold ${weightChartMode === 'weight' ? 'bg-emerald-500 text-slate-950' : 'sub-card text-slate-400'}">Weight</button>
+            <button onclick="setWeightChartMode('lean')" class="py-1.5 rounded-xl text-xs font-bold ${weightChartMode === 'lean' ? 'bg-violet-500 text-white' : 'sub-card text-slate-400'}">Lean vs Fat</button>
+            <button onclick="setWeightChartMode('bf')" class="py-1.5 rounded-xl text-xs font-bold ${weightChartMode === 'bf' ? 'bg-cyan-500 text-slate-950' : 'sub-card text-slate-400'}">Body Fat %</button>
+          </div>
+
+          <!-- Timeframe Zoom -->
+          <div class="flex items-center justify-end gap-1.5">
+            ${[{ d: 30, l: '30D' }, { d: 90, l: '90D' }, { d: 9999, l: 'All' }].map(r => `
+              <button onclick="setWeightChartRange(${r.d})"
+                class="px-2.5 py-1 rounded-lg text-[10px] font-bold ${weightChartRange === r.d ? 'bg-white/15 text-white' : 'text-slate-500 hover:text-slate-300'}">
+                ${r.l}
+              </button>
+            `).join('')}
           </div>
 
           <div class="h-52">
@@ -3038,19 +3462,33 @@
           <div class="text-xs font-bold uppercase tracking-wider text-slate-400 px-1">Recent Weigh-Ins</div>
           ${sorted.length === 0 ? `
             <div class="glass-card rounded-3xl p-5 text-center text-xs text-slate-400">
-              Tap <span class="text-cyan-400 font-bold">Sync Scale</span> to pull RENPHO data from Google Health Connect.
+              Tap <span class="text-cyan-400 font-bold">Sync Scale</span> to pull RENPHO Weight & Body Fat % from Google Health Connect.
             </div>
-          ` : sorted.slice(0, 14).map(w => `
-            <div class="glass-card rounded-2xl px-4 py-3 flex items-center justify-between">
-              <div>
-                <div class="font-bold text-sm">${displayBodyWeight(w.weightLbs)} ${unit} ${w.bodyFat ? `<span class="text-cyan-400 text-xs font-semibold">• ${w.bodyFat}% BF</span>` : ''}</div>
-                <div class="text-[11px] text-slate-400">${prettyDate(w.date)} • ${escapeHtml(w.source || 'Manual')}</div>
+          ` : sorted.slice(0, 14).map(w => {
+            const c = getBodyComp(w);
+            return `
+              <div class="glass-card rounded-2xl px-4 py-3 flex items-center justify-between gap-2">
+                <div>
+                  <div class="font-bold text-sm">
+                    ${displayBodyWeight(w.weightLbs)} ${unit}
+                    ${w.bodyFat ? `<span class="text-cyan-400 text-xs font-semibold">• ${w.bodyFat}% BF</span>` : ''}
+                  </div>
+                  <div class="text-[11px] text-slate-400">
+                    ${prettyDate(w.date)} • ${escapeHtml(w.source || 'Manual')}
+                    ${c ? ` • <span class="text-emerald-400">Lean ${displayBodyWeight(c.leanLbs)}</span> / <span class="text-amber-300">Fat ${displayBodyWeight(c.fatLbs)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button onclick="openEditWeightModal('${w.date}')" title="Edit weight or Body Fat %" class="p-2 text-slate-500 hover:text-cyan-400">
+                    <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+                  </button>
+                  <button onclick="deleteWeightEntry('${w.id}', '${w.date}')" class="p-2 text-slate-500 hover:text-rose-400">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                  </button>
+                </div>
               </div>
-              <button onclick="deleteWeightEntry('${w.id}', '${w.date}')" class="p-2 text-slate-500 hover:text-rose-400">
-                <i data-lucide="trash-2" class="w-4 h-4"></i>
-              </button>
-            </div>
-          `).join('')}
+            `;
+          }).join('')}
         </section>
       `;
     }
@@ -3060,13 +3498,23 @@
       renderAll();
     }
 
+    function setWeightChartRange(days) {
+      weightChartRange = days;
+      renderAll();
+    }
+
     function renderWeightChart() {
       const ctx = document.getElementById('weight-trend-chart');
       if (!ctx || !window.Chart) return;
       if (weightChartInstance) weightChartInstance.destroy();
 
-      const sorted = [...state.weights].sort((a, b) => a.date.localeCompare(b.date)).slice(-30);
+      const cutoff = weightChartRange < 9000 ? addDays(todayStr(), -weightChartRange) : '1900-01-01';
+      const sorted = [...state.weights]
+        .filter(w => w.date >= cutoff)
+        .sort((a, b) => a.date.localeCompare(b.date));
       const isKg = state.settings.bodyWeightUnit === 'kg';
+      const mult = isKg ? 0.45359237 : 1;
+      const unit = isKg ? 'kg' : 'lbs';
       const labels = sorted.map(w => w.date.slice(5));
 
       let datasets = [];
@@ -3080,14 +3528,41 @@
           spanGaps: true,
           tension: 0.3
         }];
+      } else if (weightChartMode === 'lean') {
+        datasets = [
+          {
+            label: `Lean Mass (${unit})`,
+            data: sorted.map(w => {
+              const c = getBodyComp(w);
+              return c ? Number((c.leanLbs * mult).toFixed(1)) : null;
+            }),
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16,185,129,0.12)',
+            borderWidth: 2.5,
+            spanGaps: true,
+            tension: 0.3
+          },
+          {
+            label: `Fat Mass (${unit})`,
+            data: sorted.map(w => {
+              const c = getBodyComp(w);
+              return c ? Number((c.fatLbs * mult).toFixed(1)) : null;
+            }),
+            borderColor: '#f59e0b',
+            backgroundColor: 'rgba(245,158,11,0.10)',
+            borderWidth: 2.5,
+            spanGaps: true,
+            tension: 0.3
+          }
+        ];
       } else {
-        const vals = sorted.map(w => Number((isKg ? w.weightLbs * 0.45359237 : w.weightLbs).toFixed(1)));
+        const vals = sorted.map(w => Number((w.weightLbs * mult).toFixed(1)));
         const rolling = vals.map((_, i) => {
           const slice = vals.slice(Math.max(0, i - 6), i + 1);
           return Number((slice.reduce((a, b) => a + b, 0) / slice.length).toFixed(1));
         });
         datasets = [
-          { label: 'Scale', data: vals, borderColor: 'rgba(148,163,184,0.5)', pointRadius: 2.5, tension: 0.2 },
+          { label: `Scale (${unit})`, data: vals, borderColor: 'rgba(148,163,184,0.5)', pointRadius: 2.5, tension: 0.2 },
           { label: '7-Day Trend', data: rolling, borderColor: '#10b981', borderWidth: 2.5, pointRadius: 0, tension: 0.35 }
         ];
       }
@@ -3107,27 +3582,36 @@
       });
     }
 
-    function openLogWeightModal() {
+    function openLogWeightModal(prefill = null) {
       const unit = state.settings.bodyWeightUnit || 'lbs';
-      openModal('Log Weigh-In', `
+      const dateVal = (prefill && prefill.date) || todayStr();
+      const weightVal = prefill && prefill.weightLbs ? displayBodyWeight(prefill.weightLbs) : '';
+      const bfVal = prefill && prefill.bodyFat ? prefill.bodyFat : '';
+
+      openModal(prefill ? 'Edit Weigh-In' : 'Log Weigh-In', `
         <div class="space-y-3">
           <div>
             <label class="text-xs font-bold uppercase text-slate-400">Date</label>
-            <input id="w-date" type="date" value="${todayStr()}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
+            <input id="w-date" type="date" value="${dateVal}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label class="text-xs font-bold uppercase text-slate-400">Weight (${unit})</label>
-              <input id="w-val" type="number" step="0.1" placeholder="182.5" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
+              <input id="w-val" type="number" step="0.1" value="${weightVal}" placeholder="182.5" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
             </div>
             <div>
               <label class="text-xs font-bold uppercase text-slate-400">Body Fat % (opt)</label>
-              <input id="w-bf" type="number" step="0.1" placeholder="16.5" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
+              <input id="w-bf" type="number" step="0.1" value="${bfVal}" placeholder="16.5" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm" />
             </div>
           </div>
           <button onclick="saveManualWeight()" class="w-full py-3 rounded-2xl bg-emerald-500 text-slate-950 font-bold text-sm">Save Weigh-In</button>
         </div>
       `);
+    }
+
+    function openEditWeightModal(dateStr) {
+      const existing = state.weights.find(w => w.date === dateStr);
+      openLogWeightModal(existing || { date: dateStr });
     }
 
     function saveManualWeight() {
@@ -3138,8 +3622,10 @@
 
       const lbs = Number(toLbs(rawVal).toFixed(1));
       state.ignoredWeightDates = state.ignoredWeightDates.filter(d => d !== date);
+      const existing = state.weights.find(w => w.date === date);
+      const source = existing && existing.source === 'Health Connect' ? 'Health Connect' : 'Manual';
       state.weights = state.weights.filter(w => w.date !== date);
-      state.weights.push({ id: `w_${Date.now()}`, date, weightLbs: lbs, bodyFat: bf, source: 'Manual' });
+      state.weights.push({ id: `w_${Date.now()}`, date, weightLbs: lbs, bodyFat: bf, source });
       state.weights.sort((a, b) => b.date.localeCompare(a.date));
       saveState();
       closeModal();
@@ -3157,11 +3643,12 @@
     }
 
     /* =========================================================================
-       16. SETTINGS MODAL (SCROLL-FIXED + ALL INTEGRATIONS + OTA CHECK)
+       17. SETTINGS MODAL (ALL INTEGRATIONS + WEGOVY + HYDRATION + WEIGHT-ESTIMATE)
     ========================================================================= */
     function openSettingsModal() {
       const s = state.settings;
       const unitLabel = s.bodyWeightUnit === 'kg' ? 'KG' : 'LBS';
+      const weightEst = getWeightBasedKcalEstimate();
 
       openModal('Settings', `
         <!-- Top Version & Instant OTA Bar -->
@@ -3186,6 +3673,19 @@
             <input id="set-goal-w" type="number" step="0.1" value="${s.goalWeight || 0}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm font-bold" />
           </div>
         </div>
+
+        ${weightEst ? `
+          <div class="sub-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 border-emerald-500/20">
+            <div class="text-[11px] text-slate-300">
+              <span class="text-emerald-400 font-bold">${weightEst.method} Est:</span>
+              ${weightEst.suggestedBase} kcal • ${weightEst.suggestedProtein}g P (${weightEst.mode})
+            </div>
+            <button type="button" onclick="applySettingsEstimate(${weightEst.suggestedBase}, ${weightEst.suggestedProtein})"
+              class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-[11px] font-bold shrink-0">
+              Use
+            </button>
+          </div>
+        ` : ''}
 
         <div class="grid grid-cols-3 gap-2.5">
           <div>
@@ -3220,14 +3720,37 @@
           </div>
         </div>
 
-        <!-- Distance-Scaled Run Fueling -->
-        <label class="sub-card rounded-2xl p-3.5 flex items-center justify-between gap-3 cursor-pointer">
-          <div>
-            <div class="text-sm font-bold">Distance-Scaled Run Fueling</div>
-            <div class="text-[11px] text-slate-400">Auto-scales kcal & carbs to your Garmin/Runna run</div>
+        <!-- Wegovy, Hydration & Safety Floor -->
+        <div class="space-y-2.5 pt-1">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Wegovy & Recovery Guardrails</div>
+
+          <label class="sub-card rounded-2xl p-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <div class="text-sm font-bold">Distance-Scaled Run Fueling</div>
+              <div class="text-[11px] text-slate-400">Auto-scales kcal & carbs to your Garmin/Runna run</div>
+            </div>
+            <input id="set-scaled-fuel" type="checkbox" ${s.distanceScaledFueling ? 'checked' : ''} class="w-5 h-5 accent-emerald-500 rounded" />
+          </label>
+
+          <label class="sub-card rounded-2xl p-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div>
+              <div class="text-sm font-bold">Wegovy Weekly Shot Tracker</div>
+              <div class="text-[11px] text-slate-400">Shows Day 1–7 post-shot cycle & fueling hints on Home</div>
+            </div>
+            <input id="set-glp1-enabled" type="checkbox" ${s.glp1Enabled ? 'checked' : ''} class="w-5 h-5 accent-violet-500 rounded" />
+          </label>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400">Min Fuel Floor (kcal)</label>
+              <input id="set-min-floor" type="number" value="${s.minFuelFloor || 1500}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm font-bold" />
+            </div>
+            <div>
+              <label class="text-[11px] font-bold uppercase text-slate-400">Daily Water Goal (ml)</label>
+              <input id="set-water-goal" type="number" step="250" value="${s.waterGoalMl || 3000}" class="input-field w-full mt-1 px-3.5 py-2.5 rounded-xl text-sm font-bold" />
+            </div>
           </div>
-          <input id="set-scaled-fuel" type="checkbox" ${s.distanceScaledFueling ? 'checked' : ''} class="w-5 h-5 accent-emerald-500 rounded" />
-        </label>
+        </div>
 
         <!-- Integrations -->
         <div class="space-y-3 pt-1">
@@ -3286,6 +3809,14 @@
       `);
     }
 
+    function applySettingsEstimate(kcal, protein) {
+      const kEl = document.getElementById('set-kcal');
+      const pEl = document.getElementById('set-p');
+      if (kEl) kEl.value = kcal;
+      if (pEl) pEl.value = protein;
+      showToast(`Filled ${kcal} kcal & ${protein}g protein — tap Save Settings`, 'info');
+    }
+
     function saveSettingsFromModal(keepOpen = false) {
       const s = state.settings;
       s.baseKcal = Number(document.getElementById('set-kcal').value) || 2200;
@@ -3296,6 +3827,9 @@
       s.bodyWeightUnit = document.getElementById('set-bw-unit').value;
       s.gymWeightUnit = document.getElementById('set-gym-unit').value;
       s.distanceScaledFueling = Boolean(document.getElementById('set-scaled-fuel').checked);
+      s.glp1Enabled = Boolean(document.getElementById('set-glp1-enabled').checked);
+      s.minFuelFloor = Math.max(1200, Number(document.getElementById('set-min-floor').value) || 1500);
+      s.waterGoalMl = Math.max(1500, Number(document.getElementById('set-water-goal').value) || 3000);
       s.runnaUrl = (document.getElementById('set-runna').value || '').trim();
       const newKey = cleanGarminKey(document.getElementById('set-garmin').value);
       if (newKey !== s.garminToken) {
@@ -3366,7 +3900,7 @@
     }
 
     /* =========================================================================
-       17. MAIN RENDER & BOOTSTRAP
+       18. MAIN RENDER & BOOTSTRAP
     ========================================================================= */
     function renderAll() {
       const main = document.getElementById('app-main');
@@ -3383,6 +3917,7 @@
     }
 
     async function bootApp() {
+      try { sessionStorage.removeItem('apextrack_ota_boot_pending'); } catch (_) {}
       loadState();
       renderAll();
 
@@ -3411,7 +3946,11 @@
       }
     }
 
-    window.addEventListener('DOMContentLoaded', bootApp);
+    if (document.readyState === 'loading') {
+      window.addEventListener('DOMContentLoaded', bootApp);
+    } else {
+      bootApp();
+    }
   </script>
 </body>
 </html>
